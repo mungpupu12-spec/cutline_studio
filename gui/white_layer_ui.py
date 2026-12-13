@@ -453,6 +453,19 @@ class WhiteLayerMixin:
                                              scene_single=job in ("LINE_ART", "BORDERLESS", "AUTO_STYLE"))
             if kind is None or (kind != "sticker" and job not in self.SHAPE_CUT_ALPHA_JOBS + ("AUTO_STYLE",)):
                 return False
+            # 2026-12-12 멍푸("배경색이 투명이면 이미지 외곽 밖으로 칼선을 만들어야해", "이거 지금 당장 고쳐"):
+            # 투명 배경 그림을 이 한꺼번에 방식으로 자르면 (1) 유테는 2mm보다 가까운 이웃 칼선을 하나로 합쳐
+            # 스티커 20장에 칼선 13개가 나오고, (2) 무테는 그림 안쪽으로 잘랐다. 투명 배경이면 유테/무테/자동
+            # 모두 스티커마다 그림 외곽 바깥으로 칼선 하나 -- 이웃과 가까운 쪽만 칼선끼리 2mm 떨어지게 덜 낸다
+            # (core.alpha_cut, 자동 인식의 요소별 계산에서 처리). 그래서 여기서는 맡지 않고 넘긴다.
+            if kind in ("alpha", "ai_alpha") and job in ("LINE_ART", "BORDERLESS", "AUTO_STYLE"):
+                try:
+                    from core.alpha_cut import alpha_mask as _alpha_mask
+
+                    if _alpha_mask(path) is not None:
+                        return False
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
             if exclude_boxes:
                 # "무테/유테+도무송"의 ③: 도무송으로 표시한 칸(과 그 둘레 최소 간격)은 빼고 나머지 그림만
                 pad = int(round(wl._mm_to_px(wl.DEFAULT_MERGE_GAP_MM, dpi)))

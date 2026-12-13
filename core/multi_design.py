@@ -2020,6 +2020,16 @@ def detect_design_bboxes_px(
     are assumed to be meaningfully larger than that. Returns an empty list
     if nothing looks like a separate design (e.g. a blank image).
     """
+    # 2026-12-12: 투명 배경 이미지는 알파 윤곽으로 스티커를 찾는다(core.alpha_cut 참고) --
+    # 색으로 찾으면 투명한 곳이 검정으로 읽혀 한 스티커가 여러 조각으로 갈라졌다.
+    try:
+        from .alpha_cut import alpha_design_boxes
+
+        _ab = alpha_design_boxes(image_path, min_area_ratio=min_area_ratio)
+        if _ab:
+            return _ab
+    except Exception:  # noqa: BLE001
+        pass
     if True:  # 2026-09-30: 캐시된 이미지(core.image_cache)
         im = _image_cache.pil_open(image_path, "RGB")
         w, h = im.size

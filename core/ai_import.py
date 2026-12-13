@@ -75,6 +75,14 @@ def load_ai_as_raster(ai_path: str, out_path: str, dpi: float = 300.0, page_inde
             info = doc.extract_image(xref)
             with open(out_path, "wb") as f:
                 f.write(info["image"])
+            # 2026-12-12 멍푸("이거 지금 당장 고쳐"): 투명 배경 그림은 .ai 안에서 색 이미지와 투명도(SMask)가 따로
+            # 들어 있다. PyMuPDF 버전에 따라 extract_image가 투명도를 합쳐 주기도(개발 PC) 안 합쳐 주기도(멍푸 PC)
+            # 해서, 멍푸 PC에서는 투명했던 곳이 흰 배경으로 꽉 찬 그림이 되어 투명 배경 칼선(core.alpha_cut)이
+            # 동작하지 않았다. 투명도가 따로 있으면 직접 합쳐 투명 배경 PNG로 저장한다.
+            try:
+                _attach_smask_alpha(doc, images[0], out_path)
+            except Exception:  # noqa: BLE001 -- 실패하면 예전처럼 색 이미지만
+                pass
             return out_path
 
         # 아래 두 경우 모두 페이지 자체를 통째로 래스터화(알파 유지)한다:
@@ -99,6 +107,35 @@ def load_ai_as_raster(ai_path: str, out_path: str, dpi: float = 300.0, page_inde
 # 이름으로 이런 레이어를 알아보고 끈 채 그린다. 그림 레이어가 하나도 안 남으면 아무것도 끄지 않는다.
 # 2026-10-27 전체 점검: 인쇄소 맞춤표(regmark)·바코드 레이어도 그림이 아니다(씰스티커 가이드 시트에서 시트 귀퉁이
 # 맞춤표와 바코드에 칼선이 생겼다).
+def _attach_smask_alpha(doc, img_entry, out_path: str) -> bool:
+    """out_path(방금 꺼낸 색 이미지)에 알파가 없고 .ai 이미지에 SMask가 있으면 그 투명도를 붙여 RGBA PNG로
+    다시 저장한다. 붙였으면 True."""
+    import fitz
+    import numpy as np
+    from PIL import Image
+
+    smask = img_entry[1] if len(img_entry) > 1 else 0
+    if not smask:
+        return False
+    with Image.open(out_path) as im:
+        if "A" in im.getbands():
+            return False
+        if im.mode == "CMYK":
+            from PIL import ImageCms  # noqa: F401 -- 있으면 PIL이 알아서 쓴다
+        rgb = im.convert("RGB")
+    pm = fitz.Pixmap(doc, smask)
+    if pm.n != 1:
+        pm = fitz.Pixmap(fitz.csGRAY, pm)
+    a = np.frombuffer(pm.samples, np.uint8).reshape(pm.h, pm.w)
+    alpha = Image.fromarray(a.copy(), "L")
+    if alpha.size != rgb.size:
+        alpha = alpha.resize(rgb.size, Image.BILINEAR)
+    rgba = rgb.copy()
+    rgba.putalpha(alpha)
+    rgba.save(out_path, format="PNG")
+    return True
+
+
 _NON_ART_LAYER_WORDS = ("칼선", "刀线", "화이트", "白墨", "参考", "참고", "삭제", "가이드", "guide", "재단",
                         "cut", "white", "regmark", "바코드", "barcode")
 

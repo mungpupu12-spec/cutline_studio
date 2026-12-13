@@ -104,6 +104,8 @@ from core import license_client as lic
 from core import glass_theme
 from gui.path_editor import PathEditorMixin
 from gui.white_layer_ui import WhiteLayerMixin
+from gui.gap_tidy_ui import GapTidyMixin
+from gui.gap_guide import GapGuideMixin
 from gui.help_guide import HelpGuideMixin
 from gui.tooltips import FIELD_TIPS, SECTION_TIPS, install_tooltips, set_tip
 
@@ -488,7 +490,7 @@ ctk.set_default_color_theme("blue")
 
 
 
-class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
+class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, PathEditorMixin, ctk.CTk):
     def __init__(self):
         super().__init__()
         # 2026-08-31 피드백("검정 화면이 또 뜨고 없애면 모든 창이 꺼져"):
@@ -701,6 +703,7 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
         # 2026-10-02: 칼선 수정(어도비 패스처럼) 모드 상태 -- gui/path_editor.py
         self._pe_init_state()
         self._wl_init_state()
+        self._gap_init_state()  # 2026-12-08 스티커 간격 정돈 -- gui/gap_tidy_ui.py
         self._selection_canvas_rect = None  # (x0,y0,x1,y1) in CANVAS px, while dragging
         self._selection_px = None  # (x0,y0,x1,y1) in ORIGINAL IMAGE px, once released
         # 2026-09-07 피드백: .ai 파일 안에 작가 본인이 이미 그려 놓은 진짜
@@ -2089,6 +2092,10 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
             font=self.font_caption, text_color=TEXT_SECONDARY, anchor="w", justify="left",
             wraplength=LEFT_TEXT_WRAP,
         ).pack(fill="x")
+        # 2026-12-08(멍푸: "컷라인 스튜디에 파일 불러와서 간격 정돈하고 그 정돈한 파일 확인하고 바로 칼선 작업"):
+        # 일러스트레이터로 사본의 스티커 간격을 2mm로 정돈 -> 전/후 확인 -> 칸마다 순서대로 칼선(gui/gap_tidy_ui.py)
+        self.gap_tidy_btn = self._btn_secondary(sec1, "스티커 간격 정돈 (2mm) 후 칼선", self._on_gap_tidy)
+        self.gap_tidy_btn.pack(fill="x", pady=(8, 0))
 
         # ---- 2. 작업 해상도 ------------------------------------------------------
         # 2026-08-31 피드백("도안의 개념이 뭐야? 가이드에 도안이 들어있는데
@@ -2432,7 +2439,12 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
         )
         if not path:
             return
+        self._open_path(path)
 
+    def _open_path(self, path, tidy=None):
+        """고른 도안 파일을 연다(찾아보기와 같은 길). 2026-12-08: '스티커 간격 정돈'이 만든 사본도 이 길로
+        연다 -- tidy는 그때의 정돈 결과(core.gap_tidy.TidyResult, gui.gap_tidy_ui 참고)."""
+        self._gap_on_open_path(tidy)
         self._clear_selection()
         self._on_reset_accumulation()  # 새 파일이므로 이전 파일의 누적 항목은 폐기
         # 2026-09-07 피드백("격자는 모든 스티커 발주 도안에 있어") 대응:
@@ -2608,6 +2620,8 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
             # 프로세스마다 -- 칸 배경 채우기는 프로세스마다 자기가 맡은 칸만, procpool._assign).
             # 자동 인식용 작업 종류가 골라져 있으면 요소 칼선도 미리.
             self._maybe_prefetch_auto()
+        # 2026-12-08: '스티커 간격 정돈' 사본이면 도안 규격 칸을 넣고 칸마다 순서대로 칼선을 시작(gui.gap_tidy_ui)
+        self._gap_after_ai_loaded(raster_path, grid_cells)
 
     def _maybe_prefetch_auto(self):
         """격자 파일에서 "아니오(도무송 없음)" 등 자동 인식용 작업 종류가 골라져 있으면, 사용자가 버튼을
@@ -5620,8 +5634,9 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
             return
         self.generate_btn.configure(state="disabled")
         self.status.set("도안을 자동으로 찾는 중...")
+        # 2026-12-08: 간격 정돈 사본(도안 규격 칸 여러 개)은 칸마다 순서대로(gui.gap_tidy_ui._run_auto_dispatch)
         threading.Thread(
-            target=self._run_auto_detect_and_add_all, args=(path,), daemon=True
+            target=self._run_auto_dispatch, args=(path,), daemon=True
         ).start()
 
     def _precompute_auto_items(self, path, boxes, groups):
@@ -5656,7 +5671,10 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
-    def _run_auto_detect_and_add_all(self, path):
+    def _run_auto_detect_and_add_all(self, path, finish=True):
+        # 2026-12-08: finish=False면 칸 하나만 처리하고(칸마다 순서대로 -- gui.gap_tidy_ui._run_auto_cells_in_order)
+        # 화면 마무리(배경 요소 묻기·칼선 정리·미리보기·결과 창) 없이 결과 숫자만 돌려준다. 마무리는 모든 칸이
+        # 끝난 뒤 _finish_auto_add에서 한 번만 한다.
         # 2026-09-07 피드백: 실제 재단선 격자를 읽은 파일이면(_on_ai_loaded
         # 참고) 픽셀에서 다시 추측하지 말고 그 실제 칸을 그대로 쓴다 --
         # 작가 본인이 그려 놓은 진짜 데이터가 있는데 굳이 다시 추측할
@@ -5717,9 +5735,13 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
                     groups = [[i] for i in range(len(boxes))]
         except Exception as e:  # noqa: BLE001
             self._report_exception_to_server("칼선 생성/미리보기 처리 중")
+            if not finish:
+                return {"fatal": self._friendly_error_text(str(e))}
             self.after(0, self._on_error, str(e))
             return
         if not boxes:
+            if not finish:
+                return {"added": 0, "n_total": 0, "errors": [], "suspicious": list(suspicious_regions_px)}
             self.after(0, self._on_auto_detect_none)
             return
 
@@ -5871,6 +5893,14 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
                 )
             except Exception:  # noqa: BLE001 -- 보조 탐지 실패해도 기존 결과는 그대로
                 traceback.print_exc()
+        if not finish:
+            return {"added": added, "n_total": n_total, "errors": list(errors),
+                    "suspicious": list(suspicious_regions_px)}
+        self._finish_auto_add(path, run_start_index, added, n_total, errors, suspicious_regions_px)
+
+    def _finish_auto_add(self, path, run_start_index, added, n_total, errors, suspicious_regions_px):
+        """자동 인식 마무리: 배경 요소 묻기 -> 칼선 정리 -> 미리보기 -> 결과 창(2026-12-08 _run_auto_detect_and_add_all
+        끝부분을 그대로 떼어 냄 -- 칸마다 순서대로 만들 때도 모든 칸이 끝난 뒤 한 번만 부른다)."""
         self._bg_note = ""
         if self.job_type.get() in ("BORDERLESS", "AUTO_STYLE", "LINE_ART"):
             # 2026-11-01: 모서리 장식선·그림 뒤 배경 판은 칼선 생성/미생성을 고른다(white_layer_ui 참고)
@@ -5909,6 +5939,7 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, PathEditorMixin, ctk.CTk):
             return
 
         self.after(0, self._show_auto_detect_result, preview_png, added, n_total, errors)
+        self._maybe_show_gap_guide(combined)  # 2026-12-12 간격 안내 팝업 -- gui/gap_guide.py
 
     _SUPPLEMENT_NOTE = "무테 보조 탐지: 기존 인식에서 빠진 요소를 배경 채우기로 찾아 그림 안쪽으로 잘랐습니다."
     _supplement_memo: dict = {}

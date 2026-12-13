@@ -88,6 +88,15 @@ def auto_item(path, job, sel, siblings, art_region, dpi, margin, precision):
 
 
 def _auto_item(path, job, sel, siblings, art_region, dpi, margin, precision):
+    # 2026-12-12: 투명 배경 이미지는 알파 윤곽으로 바로 칼선(core.alpha_cut 참고).
+    # 멍푸: "배경색이 투명이면 이미지 외곽 밖으로 칼선을 만들어야해" -- 투명 배경이면 유테/무테/자동
+    # 어느 것을 골라도 그림 외곽 바깥으로 margin만큼 띄운 칼선 하나.
+    if job in ("AUTO_STYLE", "BORDERLESS", "LINE_ART", "MASKING_TAPE"):
+        from .alpha_cut import alpha_cutline
+
+        ar = alpha_cutline(path, "LINE_ART", dpi, sel, margin)
+        if ar is not None:
+            return ar
     if job == "AUTO_STYLE":
         result = generate_cutline_auto(
             image_path=path, dpi=dpi, selection_px=sel, margin_mm=margin, supersample=precision,
