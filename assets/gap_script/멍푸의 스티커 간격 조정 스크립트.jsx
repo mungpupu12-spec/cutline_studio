@@ -414,6 +414,11 @@ function planBands(boxes, gap, fill) {
     for (k = 0; k < it.length; k++) { rowOf[it[k].i] = it[k].row; colOf[it[k].i] = it[k].col; }
     return { moves: moves, rows: rows.length, cols: cols.length, gx: gx, gy: gy, rowOf: rowOf, colOf: colOf };
 }
+// 일러스트레이터 스크립트(ExtendScript)는 오래된 자바스크립트라 배열 indexOf가 없다 -- 직접 찾는다
+function ogHas(arr, v) {
+    for (var z = 0; z < arr.length; z++) { if (arr[z] === v) { return true; } }
+    return false;
+}
 // 표 모양이 아닌 자유 배치(크기가 제각각인 직사각 스티커, 여러 줄에 걸친 세로 스티커 등)용 정돈.
 // 지금 배치의 앞뒤·위아래 순서는 그대로 두고, 이웃한 그림끼리 가로 간격 gx, 세로 간격 gy로 맞춘다.
 // 가로: 왼쪽에 있는 이웃(세로 범위가 겹치는 그림) 오른쪽 끝 + gx 위치로 붙인다(왼쪽 끝 기준).
@@ -446,8 +451,8 @@ function ogFreeOnce(it, gx, gy) {
             var sxg = Math.max(x[j] - (x[i] + it[i].w), x[i] - (x[j] + it[j].w));
             var syg = Math.max((y[i] - it[i].h) - y[j], (y[j] - it[j].h) - y[i]);
             if (sxg >= gx - 0.01 || syg >= gy - 0.01) { continue; }
-            if (it[i].rel[j] === "L" && cx[j].indexOf(i) < 0) { cx[j].push(i); added = true; }
-            else if (it[i].rel[j] === "U" && cy[j].indexOf(i) < 0) { cy[j].push(i); added = true; }
+            if (it[i].rel[j] === "L" && !ogHas(cx[j], i)) { cx[j].push(i); added = true; }
+            else if (it[i].rel[j] === "U" && !ogHas(cy[j], i)) { cy[j].push(i); added = true; }
         }
         if (!added) { break; }
     }
