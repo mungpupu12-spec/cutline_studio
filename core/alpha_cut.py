@@ -37,6 +37,30 @@ def _sig(path):
         return None
 
 
+PLATE_MAX_ALPHA = 100  # 이보다 옅은 판만 '시트 바탕판'으로 본다
+PLATE_MIN_FRAC = 0.08   # 같은 옅은 알파가 이미지의 이만큼 이상을 덮으면 바탕판
+PLATE_ALPHA_ON = 127    # 바탕판이 있으면 이보다 불투명한 곳만 그림
+
+
+def _alpha_threshold(a):
+    """그림으로 볼 알파 기준값.
+
+    2026-12-14 멍푸 '겨일페 씰스티커': 시트마다 아주 옅은(알파 약 10%) 흰 바탕판이 깔려 있어서
+    기준값 24를 넘는 바탕판이 그림으로 잡혔다 -> 시트 7장이 통째로 한 덩어리, 칼선이 시트 테두리에만
+    생겼다. 같은 옅은 알파 값이 넓게 깔려 있으면 그건 그림이 아니라 바탕판이므로 그보다 위를 기준으로 쓴다.
+    """
+    hist = np.bincount(a.ravel(), minlength=256)
+    faint = hist[1:PLATE_MAX_ALPHA]
+    if faint.size == 0 or faint.max() == 0:
+        return ALPHA_ON
+    lvl = int(np.argmax(faint)) + 1
+    band = hist[max(1, lvl - 3): lvl + 4].sum()
+    if band >= PLATE_MIN_FRAC * a.size:
+        # 바탕판이 겹친 곳은 알파가 2~3배(25 -> 48 -> 67)가 되므로 반투명 영역은 모두 바탕으로 본다
+        return PLATE_ALPHA_ON
+    return ALPHA_ON
+
+
 def alpha_mask(path):
     """투명 배경 이미지면 그림 영역(bool 배열), 아니면 None."""
     sig = _sig(path)
@@ -53,8 +77,9 @@ def alpha_mask(path):
             a = img[:, :, 3]
             if a.dtype != np.uint8:
                 a = (a / 257).astype(np.uint8)
-            if (a == 0).mean() >= MIN_TRANSPARENT and (a > ALPHA_ON).any():
-                mask = a > ALPHA_ON
+            thr = _alpha_threshold(a)
+            if (a <= thr).mean() >= MIN_TRANSPARENT and (a > thr).any():
+                mask = a > thr
     except Exception:  # noqa: BLE001
         mask = None
     with _lock:
@@ -113,6 +138,24 @@ def _labels(path, merge_px):
     return lab, n
 
 
+MIN_ITEM_MM2 = 4.0   # 이보다 작은 그림 조각은 칼선을 만들지 않는다(먼지, 점)
+TEXT_MAX_MM2 = 40.0  # 이보다 작고 어두운 가는 글자는 시트 안내 문구로 본다
+TEXT_DARK = 90       # 평균 밝기(0~255)가 이보다 어두우면 '검은 글자'
+
+
+def _rgb(path):
+    try:
+        data = np.fromfile(path, dtype=np.uint8)
+        img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+        if img is None or img.ndim != 3 or img.shape[2] < 3:
+            return None
+        if img.dtype != np.uint8:
+            img = (img / 257).astype(np.uint8)
+        return img[:, :, :3]
+    except Exception:  # noqa: BLE001
+        return None
+
+
 FLOAT_MM = 4.0      # 작은 장식이 큰 그림에서 이만큼 안에 있으면 그 그림의 일부
 SMALL_MAX_MM2 = 30.0  # 그리고 넓이가 이보다 작아야(약 5x6mm) 장식으로 본다 -- 작은 스티커 한 장을 큰 스티커에 붙이지 않게
 SMALL_RATIO = 0.12  # 큰 그림 넓이의 이 비율보다 작으면 '작은 장식'
@@ -132,13 +175,26 @@ def alpha_design_boxes(path, dpi=300.0, margin_mm=1.2, min_area_ratio=0.0004):
         return None
     lab, n = _labels(path, merge_px_for(dpi, margin_mm))
     h, w = mask.shape
-    min_area = min_area_ratio * w * h
+    ppm = float(dpi) / 25.4
+    # 2026-12-14: 시트 여러 장을 한 대지에 모은 파일은 이미지가 커서 비율 기준(0.04%)이 50mm²를 넘었다 ->
+    # 작은 씰(쥐, 별, 장식 줄)이 통째로 빠졌다. 작은 쪽 기준(MIN_ITEM_MM2)을 함께 쓴다.
+    min_area = min(min_area_ratio * w * h, MIN_ITEM_MM2 * ppm * ppm)
+    rgb = None
     boxes = []
     for i in range(1, n):
         part = (lab == i) & mask
-        if part.sum() < min_area:
+        ink = int(part.sum())
+        if ink < min_area:
             continue
         ys, xs = np.nonzero(part)
+        if ink < TEXT_MAX_MM2 * ppm * ppm:
+            # 시트 머리글(제목, '사용연령 만 14세 이상' 같은 안내 문구)은 칼선 없이 인쇄만 하는 글자다:
+            # 작고, 거의 검은색이고, 획이 가늘어 박스 대비 잉크가 적다.
+            if rgb is None:
+                rgb = _rgb(path)
+            dens = ink / float((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1))
+            if rgb is not None and dens < 0.5 and float(rgb[part].mean()) < TEXT_DARK:
+                continue
         boxes.append((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
     if not boxes:
         return None

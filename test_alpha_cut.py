@@ -86,3 +86,37 @@ def test_neighbor_cuts_stay_2mm_apart(tmp_path):
     assert cuts[0].distance(cuts[1]) >= 1.95 * MM
     # 먼 쪽(바깥)은 그대로 1.2mm
     assert abs((boxes[0][0] - cuts[0].bounds[0]) - 1.2 * MM) < 0.3 * MM
+
+
+def test_faint_sheet_plate_is_background_and_header_text_is_skipped(tmp_path):
+    """2026-12-14 '겨일페 씰스티커': 시트마다 알파 약 10%의 흰 바탕판, 판이 겹친 곳은 더 진함.
+    바탕판은 그림이 아니고(시트 통째 칼선 X), 작은 씰은 큰 대지에서도 빠지지 않고, 검은 안내 글자는 칼선 없음."""
+    h, w = int(130 * MM), int(200 * MM)
+    img = np.zeros((h, w, 4), np.uint8)
+    for x0 in (5, 98):  # 시트 2장, 겹친 띠 3mm
+        a = img[int(5 * MM):int(125 * MM), int(x0 * MM):int((x0 + 95) * MM)]
+        a[..., :3] = 255
+        a[..., 3] = np.where(a[..., 3] > 0, 48, 25)
+    def put(m, color):
+        img[m > 0, :3] = color
+        img[m > 0, 3] = 255
+    m = np.zeros((h, w), np.uint8)
+    cv2.circle(m, (int(40 * MM), int(60 * MM)), int(15 * MM), 255, -1)
+    cv2.circle(m, (int(140 * MM), int(60 * MM)), int(15 * MM), 255, -1)
+    put(m, (230, 120, 90))
+    m = np.zeros((h, w), np.uint8)
+    cv2.circle(m, (int(140 * MM), int(100 * MM)), int(3.5 * MM), 255, -1)  # 작은 씰(약 38mm²)
+    put(m, (120, 120, 130))
+    m = np.zeros((h, w), np.uint8)
+    cv2.putText(m, "AGE 14+", (int(10 * MM), int(15 * MM)), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 255, 3)
+    put(m, (40, 40, 40))  # 안내 글자
+    p = tmp_path / "plates.png"
+    ok, buf = cv2.imencode(".png", img)
+    p.write_bytes(buf.tobytes())
+    p = str(p)
+    mask = alpha_mask(p)
+    assert mask is not None
+    assert not mask[int(110 * MM), int(20 * MM)]      # 바탕판
+    assert not mask[int(110 * MM), int(99 * MM)]      # 바탕판이 겹친 띠
+    boxes = alpha_design_boxes(p, dpi=DPI, margin_mm=1.2)
+    assert len(boxes) == 3  # 큰 원 2개 + 작은 씰, 안내 글자 제외
