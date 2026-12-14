@@ -152,14 +152,16 @@ def _split_by_owner(path, mask, lab, n):
         return a
 
     k5 = np.ones((5, 5), np.uint8)
-    for g in range(1, n):
-        ids = np.unique(lab2[(lab == g) & mask])
+    from scipy import ndimage as _ndi
+
+    for g, sl in enumerate(_ndi.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        sub = lab2[sl]
+        ids = np.unique(sub[(lab[sl] == g) & mask[sl]])
         ids = ids[ids > 0]
         if ids.size < 2:
             continue
-        ys, xs = np.nonzero(lab == g)
-        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-        sub = lab2[y0:y1, x0:x1]
         for a in ids:
             grown = cv2.dilate((sub == a).astype(np.uint8), k5).astype(bool)
             for b in np.unique(sub[grown]):
@@ -194,8 +196,16 @@ def _labels(path, merge_px):
     px_per_mm = merge_px / (MERGE_GAP_MM / 2.0)
     small_abs = SMALL_MAX_MM2 * px_per_mm * px_per_mm
     remap = np.arange(n)
+    from scipy import ndimage as _ndi
+
+    # 2026-12-14 속도(멍푸: "칼선 만드는데 왜 이렇게 오래 걸려"): 묶음·조각마다 그림 전체를 훑던 것을
+    # 그 묶음이 있는 상자 안에서만 본다(시트 6장 파일 37초 -> 몇 초)
+    sl2 = _ndi.find_objects(lab2)
     for g in range(1, n2):
-        ids = np.unique(lab[(lab2 == g) & mask])
+        sg = sl2[g - 1] if g - 1 < len(sl2) else None
+        if sg is None:
+            continue
+        ids = np.unique(lab[sg][(lab2[sg] == g) & mask[sg]])
         ids = ids[ids > 0]
         if ids.size < 2:
             continue
@@ -206,8 +216,12 @@ def _labels(path, merge_px):
             continue
         # 작은 장식은 가장 가까운 큰 그림에 붙인다(가장 큰 그림이 아니라)
         pts = {}
+        y_off, x_off = sg[0].start, sg[1].start
+        lab_g, mask_g = lab[sg], mask[sg]
         for b in list(bigs) + list(smalls):
-            ys, xs = np.nonzero((lab == b) & mask)
+            ys, xs = np.nonzero((lab_g == b) & mask_g)
+            ys = ys + y_off
+            xs = xs + x_off
             step = max(1, len(xs) // 4000)
             pts[b] = np.stack([xs[::step], ys[::step]], 1).astype(np.float32)
 
@@ -324,19 +338,26 @@ def alpha_design_boxes(path, dpi=300.0, margin_mm=1.2, min_area_ratio=0.0004):
     min_area = min(min_area_ratio * w * h, MIN_ITEM_MM2 * ppm * ppm)
     rgb = None
     boxes = []
-    for i in range(1, n):
-        part = (lab == i) & mask
-        ink = int(part.sum())
+    from scipy import ndimage as _ndi
+
+    lab_m = np.where(mask, lab, 0)
+    for i, sl in enumerate(_ndi.find_objects(lab_m), start=1):
+        if sl is None:
+            continue
+        part_s = lab_m[sl] == i
+        ink = int(part_s.sum())
         if ink < min_area:
             continue
-        ys, xs = np.nonzero(part)
+        ys, xs = np.nonzero(part_s)
+        ys = ys + sl[0].start
+        xs = xs + sl[1].start
         if ink < TEXT_MAX_MM2 * ppm * ppm:
             # 시트 머리글(제목, '사용연령 만 14세 이상' 같은 안내 문구)은 칼선 없이 인쇄만 하는 글자다:
             # 작고, 거의 검은색이고, 획이 가늘어 박스 대비 잉크가 적다.
             if rgb is None:
                 rgb = _rgb(path)
             dens = ink / float((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1))
-            if rgb is not None and dens < 0.5 and float(rgb[part].mean()) < TEXT_DARK:
+            if rgb is not None and dens < 0.5 and float(rgb[sl][part_s].mean()) < TEXT_DARK:
                 continue
         boxes.append((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
     if not boxes:
@@ -445,10 +466,28 @@ def _bridge_pieces(shape, dpi):
     return joined
 
 
+SHARP_MM = 0.5       # 이 반지름의 원이 못 들어가는 뾰족한 곳(별 끝, 모서리)은
+TIP_OUT_MM = 0.2     # 그림 밖으로 이만큼 둥글게 돌린다
+
+
+def _round_sharp(cut, dpi):
+    """2026-12-14 멍푸: "칼선은 최대한 둥글게 해야 안 찢어져... 뾰족해지면 0.2mm 그림 밖에 칼선을 둥글게".
+    뾰족한 끝·모서리만 그림 밖 TIP_OUT_MM로 둥글게 감싸고, 나머지는 그림 윤곽 그대로."""
+    px = float(dpi) / 25.4
+    r = SHARP_MM * px
+    opened = cut.buffer(-r, join_style=1).buffer(r, join_style=1)
+    sharp = cut.difference(opened.buffer(0.5))
+    if sharp.is_empty:
+        return cut
+    out = unary_union([cut, sharp.buffer(TIP_OUT_MM * px, join_style=1)])
+    c = 0.3 * px  # 붙인 자리의 오목한 꺾임도 둥글게
+    return out.buffer(c, join_style=1).buffer(-c, join_style=1)
+
+
 def _exact_outline_result(shape, path, dpi, margin_mm):
     from .cutline_core import CutlineResult, OffsetSpec
 
-    cut = _bridge_pieces(shape, dpi)
+    cut = _round_sharp(_bridge_pieces(shape, dpi), dpi)
     geoms = list(cut.geoms) if hasattr(cut, "geoms") else [cut]
     polys = [Polygon(g.exterior).simplify(0.5, preserve_topology=True) for g in geoms if not g.is_empty and g.area > 4]
     if not polys:
