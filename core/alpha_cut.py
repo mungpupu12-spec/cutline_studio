@@ -97,6 +97,13 @@ def alpha_mask(path):
     with _lock:
         if sig in _cache:
             return _cache[sig]
+    disk = _disk_get(path, "mask", sig)
+    if disk is not None:
+        mask = disk[0] if disk[1].get("ok") else None
+        with _lock:
+            _cache.clear()
+            _cache[sig] = mask
+        return mask
     mask = None
     try:
         data = np.fromfile(path, dtype=np.uint8)
@@ -114,6 +121,7 @@ def alpha_mask(path):
                     pass
     except Exception:  # noqa: BLE001
         mask = None
+    _disk_put(path, "mask", sig, mask if mask is not None else np.zeros((1, 1), bool), ok=mask is not None)
     with _lock:
         _cache.clear()
         _cache[sig] = mask
@@ -203,6 +211,34 @@ def _split_by_owner(path, mask, lab, n):
     return lab2, n2, owner_of
 
 
+def _disk_get(path, name, sig):
+    """작업 프로세스끼리 같은 계산 결과를 파일로 나눠 쓴다(메모리 매핑 -- 프로세스마다 큰 배열을 따로 만들지 않음).
+    2026-12-14: 작업 프로세스 여러 개가 각자 대지 전체 배열을 만들다 메모리가 부족해 첫 시트 칼선이 빠졌다."""
+    import json
+
+    try:
+        with open(path + "." + name + ".json", "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        if meta.get("sig") != [str(v) for v in sig]:
+            return None
+        return np.load(path + "." + name + ".npy", mmap_mode="r"), meta
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _disk_put(path, name, sig, arr, **extra):
+    import json
+
+    try:
+        tmp = path + "." + name + "." + str(os.getpid()) + ".npy"
+        np.save(tmp, arr)
+        os.replace(tmp, path + "." + name + ".npy")
+        with open(path + "." + name + ".json", "w", encoding="utf-8") as f:
+            json.dump(dict(sig=[str(v) for v in sig], **extra), f)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _labels(path, merge_px):
     """그림 조각들을 merge_px 거리 안이면 한 스티커로 묶은 라벨 배열과 개수."""
     mask = alpha_mask(path)
@@ -213,6 +249,12 @@ def _labels(path, merge_px):
         hit = _cache.get(("lab",) + sig)
     if hit is not None:
         return hit
+    disk = _disk_get(path, "lab", sig)
+    if disk is not None:
+        res = (disk[0], int(disk[1]["n"]))
+        with _lock:
+            _cache[("lab",) + sig] = res
+        return res
     m8 = mask.astype(np.uint8)
     r = max(1, int(round(merge_px)))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
@@ -320,6 +362,7 @@ def _labels(path, merge_px):
             if areas[i] < SMALL_RATIO * areas[best] and areas[i] < small_abs:
                 remap[i] = best
     lab = remap[lab]
+    _disk_put(path, "lab", sig, lab, n=int(n))
     with _lock:
         _cache[("lab",) + sig] = (lab, n)
     return lab, n
