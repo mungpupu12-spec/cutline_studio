@@ -473,7 +473,8 @@ def _outer_polys(m):
 
 
 CLUSTER_LINK_MM = 3.0  # 작은 조각끼리 이만큼 안이면 같은 무리
-BRIDGE_MIN_MM = 8.0  # 무테: 떨어진 조각이 있는 스티커를 감쌀 때 최소 반지름
+BRIDGE_MIN_MM = 1.5  # 무테: 떨어진 조각 사이를 이을 때 최소 반지름
+KISS_MM = 0.5        # 무테: 떨어진 조각이 있는 스티커는 그림에서 이만큼 띄워 둥글게(키스컷 방식)
 SMOOTH_MM = 0.8      # 무테: 한 조각 그림은 이보다 좁은 틈·톱니만 메운다
 EXACT_NOTE = "무테 칼선: 투명 배경 그림의 윤곽을 그대로 따라 만들었습니다(흰 여백 없음)."
 
@@ -489,7 +490,10 @@ def _bridge_pieces(shape, dpi):
     if len(parts) < 2:
         r = SMOOTH_MM * px_mm
         return shape.buffer(r, join_style=1).buffer(-r, join_style=1)
-    for c_mm in (BRIDGE_MIN_MM, 10.0, 12.0):
+    # 2026-12-14 멍푸 "이런건 그냥 키스컷 기준으로 칼선을 만들자 둥글게 하되 가깝게": 흩어진 조각이 있는 스티커는
+    # 그림에서 KISS_MM만큼 고르게 띄운 둥근 칼선(키스컷 방식)으로 감싸고, 조각 사이만 부드럽게 잇는다.
+    shape = shape.buffer(KISS_MM * px_mm, join_style=1)
+    for c_mm in (BRIDGE_MIN_MM, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0):
         c = c_mm * px_mm
         joined = shape.buffer(c, join_style=1).buffer(-c, join_style=1)
         if not hasattr(joined, "geoms") or len(joined.geoms) == 1:
