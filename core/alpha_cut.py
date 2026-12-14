@@ -61,6 +61,31 @@ def _alpha_threshold(a):
     return ALPHA_ON
 
 
+def _drop_vector_text(path, img, mask):
+    """2026-12-14 멍푸 '제목은 왜 갑자기 인식해': 시트 머리글(제목·안내 문구)은 이미지가 아니라 일러스트의 글자(벡터)다.
+    배치 이미지 지도가 있으면, 이미지가 아닌 곳의 어두운 글자는 그림에서 뺀다(옆 스티커와 붙어도 칼선에 안 들어가게)."""
+    om = _owner_map(path, mask.shape)
+    if om is None:
+        return mask
+    u = (om + 1).astype(np.uint16)
+    k3 = np.ones((3, 3), np.uint8)
+    for _ in range(4):  # 이미지 가장자리 반올림 차이(몇 px)는 이미지로 본다
+        u = np.where(mask & (u == 0), cv2.dilate(u, k3), u)
+    vec = mask & (u == 0)
+    if not vec.any():
+        return mask
+    k = np.ones((7, 7), np.uint8)
+    n, lab = cv2.connectedComponents(cv2.dilate(vec.astype(np.uint8), k), connectivity=8)
+    lab = np.where(vec, lab, 0)
+    rgb = img[:, :, :3].astype(np.float32)
+    lum = rgb.mean(axis=2)
+    sums = np.bincount(lab.ravel(), weights=lum.ravel(), minlength=n)
+    cnt = np.bincount(lab.ravel(), minlength=n)
+    dark = np.zeros(n, bool)
+    dark[1:] = (cnt[1:] > 0) & (sums[1:] / np.maximum(cnt[1:], 1) < TEXT_DARK)
+    return mask & ~dark[lab]
+
+
 def alpha_mask(path):
     """투명 배경 이미지면 그림 영역(bool 배열), 아니면 None."""
     sig = _sig(path)
@@ -80,6 +105,10 @@ def alpha_mask(path):
             thr = _alpha_threshold(a)
             if (a <= thr).mean() >= MIN_TRANSPARENT and (a > thr).any():
                 mask = a > thr
+                try:
+                    mask = _drop_vector_text(path, img, mask)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception:  # noqa: BLE001
         mask = None
     with _lock:
@@ -163,9 +192,11 @@ def _split_by_owner(path, mask, lab, n):
         if ids.size < 2:
             continue
         for a in ids:
+            if owner_of.get(int(a), -1) < 0:
+                continue  # 이미지가 아닌 조각(글자 등)은 두 이미지를 잇는 다리가 되지 않는다
             grown = cv2.dilate((sub == a).astype(np.uint8), k5).astype(bool)
             for b in np.unique(sub[grown]):
-                if b > 0 and b != a:
+                if b > 0 and b != a and owner_of.get(int(b), -1) >= 0:
                     parent[find(int(b))] = find(int(a))
     remap = np.array([find(i) for i in range(n2)], np.int32)
     lab2 = remap[lab2]
@@ -442,7 +473,7 @@ def _outer_polys(m):
 
 
 CLUSTER_LINK_MM = 3.0  # 작은 조각끼리 이만큼 안이면 같은 무리
-BRIDGE_MIN_MM = 4.0  # 무테: 떨어진 조각이 있는 스티커를 감쌀 때 최소 반지름
+BRIDGE_MIN_MM = 8.0  # 무테: 떨어진 조각이 있는 스티커를 감쌀 때 최소 반지름
 SMOOTH_MM = 0.8      # 무테: 한 조각 그림은 이보다 좁은 틈·톱니만 메운다
 EXACT_NOTE = "무테 칼선: 투명 배경 그림의 윤곽을 그대로 따라 만들었습니다(흰 여백 없음)."
 
@@ -458,7 +489,7 @@ def _bridge_pieces(shape, dpi):
     if len(parts) < 2:
         r = SMOOTH_MM * px_mm
         return shape.buffer(r, join_style=1).buffer(-r, join_style=1)
-    for c_mm in (BRIDGE_MIN_MM, 5.0, 6.0, 8.0, 10.0):
+    for c_mm in (BRIDGE_MIN_MM, 10.0, 12.0):
         c = c_mm * px_mm
         joined = shape.buffer(c, join_style=1).buffer(-c, join_style=1)
         if not hasattr(joined, "geoms") or len(joined.geoms) == 1:

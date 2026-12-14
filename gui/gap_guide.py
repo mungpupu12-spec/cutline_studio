@@ -26,6 +26,15 @@ class GapGuideMixin:
     def _maybe_show_gap_guide(self, combined):
         """칼선 생성 직후 부른다. 칼선 사이가 2mm보다 좁은 곳이 있으면 안내 팝업을 띄운다."""
         try:
+            from core.alpha_cut import EXACT_NOTE
+
+            # 2026-12-14 멍푸 '간격을 스크립트로 조정했는데 왜 오히려 가깝다는 거야': 투명 배경 무테 칼선은 그림 윤곽
+            # 그대로라 칼선 사이 = 그림 사이다. 간격 스크립트로 이미 맞춘 그림을 다시 좁다고 하지 않는다.
+            if any(EXACT_NOTE in (a or "") for a in (combined.adjustments or [])):
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             from core.cut_check import check_cut_spacing
 
             report = check_cut_spacing(combined.offsets.get("cut"), combined.dpi, min_gap_mm=MIN_GAP_MM)
