@@ -83,6 +83,7 @@ def load_ai_as_raster(ai_path: str, out_path: str, dpi: float = 300.0, page_inde
                 _attach_smask_alpha(doc, images[0], out_path)
             except Exception:  # noqa: BLE001 -- 실패하면 예전처럼 색 이미지만
                 pass
+            _remove_owner_map(out_path)
             return out_path
 
         # 아래 두 경우 모두 페이지 자체를 통째로 래스터화(알파 유지)한다:
@@ -96,6 +97,10 @@ def load_ai_as_raster(ai_path: str, out_path: str, dpi: float = 300.0, page_inde
         _hide_non_art_layers(doc)
         pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=True)
         pix.save(out_path)
+        try:
+            _write_owner_map(doc, page, out_path, zoom, (pix.height, pix.width))
+        except Exception:  # noqa: BLE001 -- 지도가 없으면 예전처럼 거리로만 스티커를 나눈다
+            _remove_owner_map(out_path)
         return out_path
     finally:
         doc.close()
@@ -133,6 +138,82 @@ def _attach_smask_alpha(doc, img_entry, out_path: str) -> bool:
     rgba = rgb.copy()
     rgba.putalpha(alpha)
     rgba.save(out_path, format="PNG")
+    return True
+
+
+OWNER_SUFFIX = ".owner.png"
+
+
+def _remove_owner_map(out_path: str) -> None:
+    import os
+
+    try:
+        os.remove(out_path + OWNER_SUFFIX)
+    except OSError:
+        pass
+
+
+def _write_owner_map(doc, page, out_path: str, zoom: float, shape) -> bool:
+    """2026-12-14 멍푸 '이게 무슨 칼선이야?': 페이지를 통째로 그린 작업 이미지의 각 픽셀이 *어느 배치 이미지*의
+    그림인지 적은 지도(16비트 PNG, 0=이미지 아님, k=k번째 배치)를 out_path + '.owner.png'로 남긴다.
+    core.alpha_cut이 서로 다른 이미지로 배치한 그림(눈사람과 진저브레드처럼 1~2mm 붙어 있어도)을 따로 자르는 데 쓴다."""
+    import cv2
+    import fitz
+    import numpy as np
+
+    h, w = int(shape[0]), int(shape[1])
+    infos = page.get_image_info(xrefs=True)
+    if len(infos) < 2 or len(infos) > 60000:
+        _remove_owner_map(out_path)
+        return False
+    own = np.zeros((h, w), np.uint16)
+    ox, oy = page.rect.x0, page.rect.y0
+    cache = {}
+    for k, r in enumerate(infos, start=1):
+        xref = r.get("xref") or 0
+        if xref <= 0:
+            continue
+        if xref not in cache:
+            a = None
+            try:
+                pm = fitz.Pixmap(doc, xref)
+                if pm.alpha:
+                    a = np.frombuffer(pm.samples, np.uint8).reshape(pm.h, pm.w, pm.n)[:, :, -1].copy()
+                else:
+                    sm = doc.xref_get_key(xref, "SMask")
+                    if sm[0] == "xref":
+                        sp = fitz.Pixmap(doc, int(sm[1].split()[0]))
+                        if sp.n != 1:
+                            sp = fitz.Pixmap(fitz.csGRAY, sp)
+                        a = np.frombuffer(sp.samples, np.uint8).reshape(sp.h, sp.w).copy()
+                    else:
+                        a = np.full((pm.h, pm.w), 255, np.uint8)
+            except Exception:  # noqa: BLE001
+                a = None
+            cache[xref] = a
+        a = cache[xref]
+        if a is None:
+            continue
+        ih, iw = a.shape
+        A, B, C, D, E, F = r["transform"]
+        bx0, by0, bx1, by1 = r["bbox"]
+        x0 = max(0, int((bx0 - ox) * zoom) - 2)
+        y0 = max(0, int((by0 - oy) * zoom) - 2)
+        x1 = min(w, int((bx1 - ox) * zoom) + 3)
+        y1 = min(h, int((by1 - oy) * zoom) + 3)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        # 이미지가 놓인 상자 안에서만 그린다(대지 전체에 그리면 이미지 100개에 십몇 초)
+        M = np.array([[A * zoom / iw, C * zoom / ih, (E - ox) * zoom - x0],
+                      [B * zoom / iw, D * zoom / ih, (F - oy) * zoom - y0]], np.float32)
+        warped = cv2.warpAffine(a, M, (x1 - x0, y1 - y0), flags=cv2.INTER_AREA, borderValue=0)
+        sub = own[y0:y1, x0:x1]
+        sub[warped > 127] = min(k, 65535)
+    ok, buf = cv2.imencode(".png", own)
+    if not ok:
+        return False
+    with open(out_path + OWNER_SUFFIX, "wb") as f:
+        f.write(buf.tobytes())
     return True
 
 

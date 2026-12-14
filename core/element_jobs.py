@@ -94,7 +94,8 @@ def _auto_item(path, job, sel, siblings, art_region, dpi, margin, precision):
     if job in ("AUTO_STYLE", "BORDERLESS", "LINE_ART", "MASKING_TAPE"):
         from .alpha_cut import alpha_cutline
 
-        ar = alpha_cutline(path, "LINE_ART", dpi, sel, margin)
+        # 2026-12-14: 무테는 그림 윤곽 그대로(여백 없음), 나머지는 바깥으로 margin만큼
+        ar = alpha_cutline(path, "BORDERLESS" if job == "BORDERLESS" else "LINE_ART", dpi, sel, margin)
         if ar is not None:
             return ar
     if job == "AUTO_STYLE":

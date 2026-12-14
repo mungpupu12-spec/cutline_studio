@@ -88,6 +88,89 @@ def alpha_mask(path):
     return mask
 
 
+OWNER_SUFFIX = ".owner.png"   # core.ai_import가 남기는 '어느 픽셀이 어느 배치 이미지인지' 지도(16비트, 0=없음)
+
+
+def _owner_map(path, shape):
+    """일러스트에서 배치 이미지마다 번호를 매긴 지도(int32, -1=이미지 아님). 없거나 크기가 다르면 None."""
+    try:
+        data = np.fromfile(path + OWNER_SUFFIX, dtype=np.uint8)
+        om = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size else None
+    except Exception:  # noqa: BLE001
+        om = None
+    if om is None or om.shape[:2] != tuple(shape):
+        return None
+    if om.ndim == 3:
+        om = om[:, :, 0]
+    return om.astype(np.int32) - 1
+
+
+def _same_owner(owner_of, a, b):
+    if owner_of is None:
+        return True
+    oa, ob = owner_of.get(int(a), -1), owner_of.get(int(b), -1)
+    return oa < 0 or ob < 0 or oa == ob
+
+
+def _split_by_owner(path, mask, lab, n):
+    """2026-12-14 멍푸 '이게 무슨 칼선이야?': 눈사람과 진저브레드처럼 *다른 이미지*로 배치한 그림이 1.3mm 안에
+    있다고 한 스티커로 묶였다. 일러스트에서 따로 배치한 이미지는 따로 자른다(그림이 실제로 닿거나 겹치면 하나)."""
+    own = _owner_map(path, mask.shape)
+    if own is None:
+        return lab, n, None
+    # 이미지 가장자리 몇 px(지도와 실제 그림의 반올림 차이)는 바로 옆 이미지 번호로 채운다 -- 비워 두면 '이미지 아님'
+    # 조각끼리 한 덩어리가 되어 이웃 스티커 둘을 잇는 다리가 됐다
+    u = (own + 1).astype(np.uint16)
+    k3 = np.ones((3, 3), np.uint8)
+    for _ in range(4):
+        hole = mask & (u == 0)
+        if not hole.any():
+            break
+        grown = cv2.dilate(u, k3)
+        u = np.where(hole, grown, u)
+    own = u.astype(np.int32) - 1
+    o = np.where(mask, own, -2)
+    key = np.where(mask, lab.astype(np.int64) * (int(own.max()) + 3) + (o + 2), 0)
+    uniq, inv = np.unique(key, return_inverse=True)
+    lab2 = inv.reshape(key.shape).astype(np.int32)  # key 0(그림 아님)은 uniq[0]=0 -> 라벨 0
+    if uniq[0] != 0:
+        lab2 = lab2 + 1
+    n2 = int(lab2.max()) + 1
+    owner_of = {}
+    base = int(own.max()) + 3
+    for i, kv in enumerate(uniq):
+        if kv == 0:
+            continue
+        owner_of[i if uniq[0] == 0 else i + 1] = int(kv % base) - 2
+    # 서로 다른 이미지라도 그림이 실제로 닿아 있으면(2px 안) 한 스티커
+    parent = list(range(n2))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    k5 = np.ones((5, 5), np.uint8)
+    for g in range(1, n):
+        ids = np.unique(lab2[(lab == g) & mask])
+        ids = ids[ids > 0]
+        if ids.size < 2:
+            continue
+        ys, xs = np.nonzero(lab == g)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        sub = lab2[y0:y1, x0:x1]
+        for a in ids:
+            grown = cv2.dilate((sub == a).astype(np.uint8), k5).astype(bool)
+            for b in np.unique(sub[grown]):
+                if b > 0 and b != a:
+                    parent[find(int(b))] = find(int(a))
+    remap = np.array([find(i) for i in range(n2)], np.int32)
+    lab2 = remap[lab2]
+    owner_of = {int(remap[i]): v for i, v in owner_of.items()}
+    return lab2, n2, owner_of
+
+
 def _labels(path, merge_px):
     """그림 조각들을 merge_px 거리 안이면 한 스티커로 묶은 라벨 배열과 개수."""
     mask = alpha_mask(path)
@@ -102,6 +185,7 @@ def _labels(path, merge_px):
     r = max(1, int(round(merge_px)))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     n, lab = cv2.connectedComponents(cv2.dilate(m8, k), connectivity=8)
+    lab, n, owner_of = _split_by_owner(path, mask, lab, n)
     # 따로 떨어진 작은 장식(별·하트·글자 몇 개 등)은 가까이(FLOAT_MM 안) 있는 큰 그림의 일부로 본다
     areas = np.bincount(lab[mask].ravel(), minlength=n)
     r2 = max(r + 1, int(round(FLOAT_MM / 2.0 / 25.4 * merge_px / (MERGE_GAP_MM / 2.0 / 25.4))))
@@ -122,14 +206,73 @@ def _labels(path, merge_px):
             continue
         # 작은 장식은 가장 가까운 큰 그림에 붙인다(가장 큰 그림이 아니라)
         pts = {}
-        for b in bigs:
+        for b in list(bigs) + list(smalls):
             ys, xs = np.nonzero((lab == b) & mask)
             step = max(1, len(xs) // 4000)
             pts[b] = np.stack([xs[::step], ys[::step]], 1).astype(np.float32)
+
+        def _dist(a, b):
+            pa, pb = pts[a], pts[b]
+            if len(pa) > len(pb):
+                pa, pb = pb, pa
+            step = max(1, len(pa) // 400)
+            best_d = 1e18
+            for q in pa[::step]:
+                best_d = min(best_d, float(((pb - q) ** 2).sum(1).min()))
+            return best_d ** 0.5
+
+        item_abs = MIN_ITEM_MM2 * px_per_mm * px_per_mm
+        # 2026-12-14 마법사 시트 '별똥별' 씰: 점·점선·작은 별 여러 조각이 모여 한 장인데, 조각마다 가까운
+        # 달/빗자루에 나눠 붙어 칼선이 엉망이었다. 작은 조각끼리 촘촘히 모인 무리(3조각 이상, 아주 작은
+        # 조각 포함)가 큰 그림의 영역 밖에 있으면 그 무리를 따로 한 장으로 본다.
+        boxes_big = {}
+        for b in bigs:
+            pb = pts[b]
+            boxes_big[b] = (pb[:, 0].min(), pb[:, 1].min(), pb[:, 0].max(), pb[:, 1].max())
+        link = CLUSTER_LINK_MM * px_per_mm
+        cl = {i: i for i in smalls}
+
+        def _root(a):
+            while cl[a] != a:
+                a = cl[a]
+            return a
+
+        for ai, a in enumerate(smalls):
+            for b in smalls[ai + 1:]:
+                if _same_owner(owner_of, a, b) and _dist(a, b) <= link:
+                    cl[_root(b)] = _root(a)
+        clusters = {}
         for i in smalls:
-            ys, xs = np.nonzero((lab == i) & mask)
-            c = np.array([xs.mean(), ys.mean()], np.float32)
-            best = min(bigs, key=lambda b: float(((pts[b] - c) ** 2).sum(1).min()))
+            clusters.setdefault(_root(i), []).append(i)
+        taken = set()
+        for root, members in clusters.items():
+            if len(members) < 3 or not any(areas[i] < item_abs for i in members):
+                continue
+            if sum(int(areas[i]) for i in members) < item_abs:
+                continue
+            allp = np.concatenate([pts[i] for i in members])
+            cb = (allp[:, 0].min(), allp[:, 1].min(), allp[:, 0].max(), allp[:, 1].max())
+            if any(cb[0] < bb[2] and bb[0] < cb[2] and cb[1] < bb[3] and bb[1] < cb[3]
+                   for b, bb in boxes_big.items() if _same_owner(owner_of, root, b)):
+                continue
+            for i in members:
+                remap[i] = root
+                taken.add(i)
+        for i in smalls:
+            if i in taken:
+                continue
+            mine = [b for b in bigs if _same_owner(owner_of, i, b)]
+            if not mine:
+                continue  # 다른 그림(이미지)의 일부가 아니다
+            best = min(mine, key=lambda b: _dist(i, b))
+            # 2026-12-14 크리스마스 시트: 세로로 줄지은 작은 눈송이 씰들이 옆 큰 스티커에 붙어 칼선이 하나로
+            # 뭉쳤다. 큰 그림보다 *비슷한 크기의 다른 작은 그림*이 더 가까우면 장식이 아니라 작은 씰 여러 장이다.
+            if areas[i] >= item_abs:
+                d_big = _dist(i, best)
+                twins = [j for j in smalls if j != i and areas[j] >= item_abs and _same_owner(owner_of, i, j)
+                         and 0.33 <= areas[j] / float(areas[i]) <= 3.0]
+                if twins and min(_dist(i, j) for j in twins) < d_big:
+                    continue
             if areas[i] < SMALL_RATIO * areas[best] and areas[i] < small_abs:
                 remap[i] = best
     lab = remap[lab]
@@ -277,6 +420,56 @@ def _outer_polys(m):
     return polys
 
 
+CLUSTER_LINK_MM = 3.0  # 작은 조각끼리 이만큼 안이면 같은 무리
+BRIDGE_MIN_MM = 4.0  # 무테: 떨어진 조각이 있는 스티커를 감쌀 때 최소 반지름
+SMOOTH_MM = 0.8      # 무테: 한 조각 그림은 이보다 좁은 틈·톱니만 메운다
+EXACT_NOTE = "무테 칼선: 투명 배경 그림의 윤곽을 그대로 따라 만들었습니다(흰 여백 없음)."
+
+
+def _bridge_pieces(shape, dpi):
+    """무테 칼선 모양: 그림 윤곽을 부드럽게 감싼다(닫기 = 넓혔다가 같은 만큼 다시 줄이기 -- 그림 안쪽으로는 절대 안 들어감).
+
+    2026-12-14 멍푸 '이게 무슨 칼선이야?': 윤곽을 1px 단위로 그대로 따라가니 별 줄·글자 밑·반짝이 사이가
+    톱니·물결처럼 찌그러졌다. 한 조각 그림은 SMOOTH_MM(0.8mm)보다 좁은 틈만 메워 매끈하게, 떨어진 조각(별, 글자)이
+    있는 스티커는 조각들이 하나로 이어지는 반지름(최소 BRIDGE_MIN_MM)으로 감싼다."""
+    px_mm = float(dpi) / 25.4
+    parts = [g for g in getattr(shape, "geoms", [shape]) if not g.is_empty]
+    if len(parts) < 2:
+        r = SMOOTH_MM * px_mm
+        return shape.buffer(r, join_style=1).buffer(-r, join_style=1)
+    for c_mm in (BRIDGE_MIN_MM, 5.0, 6.0, 8.0, 10.0):
+        c = c_mm * px_mm
+        joined = shape.buffer(c, join_style=1).buffer(-c, join_style=1)
+        if not hasattr(joined, "geoms") or len(joined.geoms) == 1:
+            return joined
+    return joined
+
+
+def _exact_outline_result(shape, path, dpi, margin_mm):
+    from .cutline_core import CutlineResult, OffsetSpec
+
+    cut = _bridge_pieces(shape, dpi)
+    geoms = list(cut.geoms) if hasattr(cut, "geoms") else [cut]
+    polys = [Polygon(g.exterior).simplify(0.5, preserve_topology=True) for g in geoms if not g.is_empty and g.area > 4]
+    if not polys:
+        return None
+    mp = MultiPolygon(polys)
+    h, w = alpha_mask(path).shape
+    return CutlineResult(
+        dpi=dpi, width_px=w, height_px=h, design=mp, offsets={"cut": mp},
+        offset_mm=OffsetSpec(safety_mm=0.0, cut_mm=0.0, bleed_mm=0.0),
+        adjustments=[EXACT_NOTE],
+    )
+
+
+def is_exact_outline(result):
+    """투명 배경 무테(그림 윤곽 그대로) 칼선인지 -- 앱의 칼선 정리에서 깎거나 끊지 않게."""
+    try:
+        return EXACT_NOTE in (result.adjustments or [])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def alpha_cutline(path, style_name, dpi, sel, margin_mm):
     """투명 배경 이미지 칼선 CutlineResult. 투명 배경이 아니거나 찾지 못하면 None.
     style_name: "LINE_ART"(유테, 바깥으로) 또는 "BORDERLESS"(무테, 안쪽으로)."""
@@ -307,8 +500,9 @@ def alpha_cutline(path, style_name, dpi, sel, margin_mm):
         except Exception:  # noqa: BLE001
             style_name = "LINE_ART"
     if style_name == "BORDERLESS":
-        cut = shape.buffer(-d, join_style=1)
-        note = "무테 칼선: 투명 배경 그림의 윤곽을 따라 그림 안쪽으로 줄였습니다."
+        # 2026-12-14 멍푸: "무테 칼선인데 왜 외곽으로 칼선을 만들고 칼선이 뭉개지고 찌그러져?"
+        # 무테 = 흰 여백 없이 그림 윤곽 그대로. 한 스티커의 떨어진 조각(별, 글자)은 조각 사이만 메워 잇는다.
+        return _exact_outline_result(shape, path, dpi, margin_mm)
     else:
         cut = shape.buffer(d, join_style=1)
         note = "투명 배경 그림이라 그림 외곽을 따라 바깥으로 칼선을 만들었습니다."

@@ -58,9 +58,13 @@ def test_cut_is_outside_the_art_for_every_job(tmp_path, job):
         from shapely.geometry import Point
         inside = cut.buffer(1.0)  # 이웃과 붙은 쪽은 칼선이 그림 가장자리에 딱 붙을 수 있다(1px 허용)
         assert all(inside.contains(Point(float(a), float(b))) for a, b in pts)  # 그림은 모두 칼선 안쪽
-        # 칼선은 그림 상자에서 약 1.2mm 바깥
         bx0, by0, bx1, by1 = cut.bounds
-        assert abs((x0 - bx0) - 1.2 * MM) < 0.3 * MM  # 왼쪽(이웃 없음)은 1.2mm 바깥
+        if job == "BORDERLESS":
+            # 2026-12-14: 무테는 흰 여백 없이 그림 윤곽 그대로
+            assert abs(x0 - bx0) < 0.2 * MM
+        else:
+            # 유테/자동은 그림 상자에서 약 1.2mm 바깥
+            assert abs((x0 - bx0) - 1.2 * MM) < 0.3 * MM  # 왼쪽(이웃 없음)은 1.2mm 바깥
 
 
 def test_plain_rgb_image_is_not_touched(tmp_path):
@@ -120,3 +124,21 @@ def test_faint_sheet_plate_is_background_and_header_text_is_skipped(tmp_path):
     assert not mask[int(110 * MM), int(99 * MM)]      # 바탕판이 겹친 띠
     boxes = alpha_design_boxes(p, dpi=DPI, margin_mm=1.2)
     assert len(boxes) == 3  # 큰 원 2개 + 작은 씰, 안내 글자 제외
+
+
+def test_borderless_follows_outline_and_keeps_small_seal_rows_apart(tmp_path):
+    """무테: 칼선 = 그림 윤곽(여백 없음). 큰 그림 옆에 1.5mm 간격으로 줄지은 작은 씰 4개는 각각 따로."""
+    h, w = int(60 * MM), int(60 * MM)
+    img = np.zeros((h, w, 4), np.uint8)
+    img[int(10 * MM):int(40 * MM), int(5 * MM):int(30 * MM)] = (200, 60, 60, 255)
+    for k in range(4):  # 큰 그림에서 2mm, 서로 1.5mm 간격의 작은 씰
+        y = int((10 + k * 6.5) * MM)
+        img[y:y + int(5 * MM), int(32 * MM):int(37 * MM)] = (150, 200, 230, 255)
+    p = tmp_path / "row.png"
+    p.write_bytes(cv2.imencode(".png", img)[1].tobytes())
+    p = str(p)
+    boxes = alpha_design_boxes(p, dpi=DPI, margin_mm=1.2)
+    assert len(boxes) == 5
+    big = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+    cut = auto_item(p, "BORDERLESS", big, [], None, DPI, 1.2, 4).offsets["cut"]
+    assert abs(cut.area - 25 * 30 * MM * MM) < 0.02 * cut.area

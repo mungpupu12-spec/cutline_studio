@@ -6149,8 +6149,12 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, P
         from core.cut_split import split_result_at_necks
 
         dpi = self.dpi.get()
+        from core.alpha_cut import is_exact_outline
+
         n = 0
         for i in range(start_idx, len(self._accumulated)):
+            if is_exact_outline(self._accumulated[i]):
+                continue  # 투명 배경 무테: 그림 윤곽 그대로인 칼선은 끊지 않는다(2026-12-14)
             outs = split_result_at_necks(self._accumulated[i], dpi)
             if not outs:
                 continue
@@ -6212,7 +6216,13 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, P
         from core.parallel import pmap
 
         idxs = list(range(start_idx, len(self._accumulated)))
-        tidied = pmap(lambda i: _tidy_one(self._accumulated[i].offsets.get("cut")), idxs)
+        from core.alpha_cut import is_exact_outline as _exact
+
+        # 2026-12-14: 투명 배경 무테(그림 윤곽 그대로) 칼선은 다듬지 않는다 -- 별 끝·귀 같은 가는 부분이 뭉개졌다
+        tidied = pmap(
+            lambda i: None if _exact(self._accumulated[i]) else _tidy_one(self._accumulated[i].offsets.get("cut")),
+            idxs,
+        )
         for i, new_cut in zip(idxs, tidied):
             if new_cut is None:
                 continue
@@ -6226,6 +6236,8 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, P
         from shapely.geometry import MultiPolygon, Polygon
         from shapely.strtree import STRtree
         from core.cutline_core import mm_to_px as _mm_to_px
+
+        from core.alpha_cut import is_exact_outline as _exact
 
         gap_px = _mm_to_px(min_gap_mm, self.dpi.get())
         tol_px = _mm_to_px(0.1, self.dpi.get())
@@ -6253,6 +6265,9 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, P
                     if d >= gap_px - tol_px:
                         continue
                     small, big = (k, m) if a.area <= b.area else (m, k)
+                    if _exact(self._accumulated[idxs[small]]):
+                        # 2026-12-14 투명 배경 무테: 칼선이 곧 그림 윤곽이라 줄이면 그림이 찌그러진다
+                        continue
                     sg = geoms[small]
                     shrunk = sg.difference(geoms[big].buffer(gap_px, join_style=1))
                     shrunk = shrunk.buffer(-1.0).buffer(1.0)
