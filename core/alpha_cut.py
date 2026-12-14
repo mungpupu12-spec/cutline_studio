@@ -77,13 +77,16 @@ def _drop_vector_text(path, img, mask):
     k = np.ones((7, 7), np.uint8)
     n, lab = cv2.connectedComponents(cv2.dilate(vec.astype(np.uint8), k), connectivity=8)
     lab = np.where(vec, lab, 0)
-    rgb = img[:, :, :3].astype(np.float32)
-    lum = rgb.mean(axis=2)
-    sums = np.bincount(lab.ravel(), weights=lum.ravel(), minlength=n)
-    cnt = np.bincount(lab.ravel(), minlength=n)
+    # 메모리 절약(2026-12-14: 작업 프로세스 여러 개가 큰 배열을 만들다 "Unable to allocate 135 MiB"): 글자 픽셀만 본다
+    lv = lab[vec]
+    lum = img[vec][:, :3].mean(axis=1)
+    sums = np.bincount(lv, weights=lum, minlength=n)
+    cnt = np.bincount(lv, minlength=n)
     dark = np.zeros(n, bool)
     dark[1:] = (cnt[1:] > 0) & (sums[1:] / np.maximum(cnt[1:], 1) < TEXT_DARK)
-    return mask & ~dark[lab]
+    out = mask.copy()
+    out[vec] = ~dark[lv]
+    return out
 
 
 def alpha_mask(path):
@@ -158,19 +161,15 @@ def _split_by_owner(path, mask, lab, n):
         grown = cv2.dilate(u, k3)
         u = np.where(hole, grown, u)
     own = u.astype(np.int32) - 1
-    o = np.where(mask, own, -2)
-    key = np.where(mask, lab.astype(np.int64) * (int(own.max()) + 3) + (o + 2), 0)
-    uniq, inv = np.unique(key, return_inverse=True)
-    lab2 = inv.reshape(key.shape).astype(np.int32)  # key 0(그림 아님)은 uniq[0]=0 -> 라벨 0
-    if uniq[0] != 0:
-        lab2 = lab2 + 1
-    n2 = int(lab2.max()) + 1
-    owner_of = {}
+    # 메모리 절약: 그림 픽셀만 1차원으로 다룬다(예전엔 대지 전체 int64 배열 여러 개 -> 작업 프로세스에서 메모리 부족)
     base = int(own.max()) + 3
-    for i, kv in enumerate(uniq):
-        if kv == 0:
-            continue
-        owner_of[i if uniq[0] == 0 else i + 1] = int(kv % base) - 2
+    key = lab[mask].astype(np.int64) * base + (own[mask] + 2)
+    uniq, inv = np.unique(key, return_inverse=True)
+    lab2 = np.zeros(mask.shape, np.int32)
+    lab2[mask] = inv.astype(np.int32) + 1
+    del key, inv
+    n2 = len(uniq) + 1
+    owner_of = {i + 1: int(kv % base) - 2 for i, kv in enumerate(uniq)}
     # 서로 다른 이미지라도 그림이 실제로 닿아 있으면(2px 안) 한 스티커
     parent = list(range(n2))
 
@@ -226,7 +225,7 @@ def _labels(path, merge_px):
     n2, lab2 = cv2.connectedComponents(cv2.dilate(m8, k2), connectivity=8)
     px_per_mm = merge_px / (MERGE_GAP_MM / 2.0)
     small_abs = SMALL_MAX_MM2 * px_per_mm * px_per_mm
-    remap = np.arange(n)
+    remap = np.arange(n, dtype=np.int32)
     from scipy import ndimage as _ndi
 
     # 2026-12-14 속도(멍푸: "칼선 만드는데 왜 이렇게 오래 걸려"): 묶음·조각마다 그림 전체를 훑던 것을
@@ -473,8 +472,9 @@ def _outer_polys(m):
 
 
 CLUSTER_LINK_MM = 3.0  # 작은 조각끼리 이만큼 안이면 같은 무리
-BRIDGE_MIN_MM = 1.5  # 무테: 떨어진 조각 사이를 이을 때 최소 반지름
-KISS_MM = 0.5        # 무테: 떨어진 조각이 있는 스티커는 그림에서 이만큼 띄워 둥글게(키스컷 방식)
+BRIDGE_MIN_MM = 3.0  # 무테(키스컷 방식): 오목한 곳·조각 사이를 둥글게 메우는 최소 반지름 -- 클수록 더 둥글다
+KISS_GAP_MM = 1.0    # 무테(키스컷 방식): 옆 스티커 칼선과 최소 간격
+KISS_MM = 0.7        # 무테(키스컷 방식): 그림에서 띄우는 거리 -- 볼록한 끝의 둥근 반지름도 이 값
 SMOOTH_MM = 0.8      # 무테: 한 조각 그림은 이보다 좁은 틈·톱니만 메운다
 EXACT_NOTE = "무테 칼선: 투명 배경 그림의 윤곽을 그대로 따라 만들었습니다(흰 여백 없음)."
 
@@ -493,7 +493,7 @@ def _bridge_pieces(shape, dpi):
     # 2026-12-14 멍푸 "이런건 그냥 키스컷 기준으로 칼선을 만들자 둥글게 하되 가깝게": 흩어진 조각이 있는 스티커는
     # 그림에서 KISS_MM만큼 고르게 띄운 둥근 칼선(키스컷 방식)으로 감싸고, 조각 사이만 부드럽게 잇는다.
     shape = shape.buffer(KISS_MM * px_mm, join_style=1)
-    for c_mm in (BRIDGE_MIN_MM, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0):
+    for c_mm in (BRIDGE_MIN_MM, 4.0, 6.0, 8.0, 12.0):
         c = c_mm * px_mm
         joined = shape.buffer(c, join_style=1).buffer(-c, join_style=1)
         if not hasattr(joined, "geoms") or len(joined.geoms) == 1:
@@ -519,10 +519,24 @@ def _round_sharp(cut, dpi):
     return out.buffer(c, join_style=1).buffer(-c, join_style=1)
 
 
-def _exact_outline_result(shape, path, dpi, margin_mm):
+def _exact_outline_result(shape, path, dpi, margin_mm, own=None):
     from .cutline_core import CutlineResult, OffsetSpec
 
     cut = _round_sharp(_bridge_pieces(shape, dpi), dpi)
+    # 키스컷 방식으로 띄운 칼선이 옆 스티커 쪽으로 너무 다가가지 않게(칼선끼리 KISS_GAP_MM 이상)
+    if own is not None and hasattr(shape, "geoms") and len(shape.geoms) > 1:
+        try:
+            px = float(dpi) / 25.4
+            allowed, clipped = _neighbor_allowed(own, _others_mask(path, own, dpi, margin_mm),
+                                                 (KISS_MM + SMOOTH_MM + 1.0) * px, KISS_GAP_MM * px)
+            if clipped:
+                region = unary_union(_outer_polys(allowed))
+                if not region.is_empty:
+                    c2 = cut.intersection(region.buffer(0))
+                    if not c2.is_empty:
+                        cut = unary_union([c2, shape]).buffer(0.2 * px, join_style=1).buffer(-0.2 * px, join_style=1)
+        except Exception:  # noqa: BLE001
+            pass
     geoms = list(cut.geoms) if hasattr(cut, "geoms") else [cut]
     polys = [Polygon(g.exterior).simplify(0.5, preserve_topology=True) for g in geoms if not g.is_empty and g.area > 4]
     if not polys:
@@ -576,7 +590,7 @@ def alpha_cutline(path, style_name, dpi, sel, margin_mm):
     if style_name == "BORDERLESS":
         # 2026-12-14 멍푸: "무테 칼선인데 왜 외곽으로 칼선을 만들고 칼선이 뭉개지고 찌그러져?"
         # 무테 = 흰 여백 없이 그림 윤곽 그대로. 한 스티커의 떨어진 조각(별, 글자)은 조각 사이만 메워 잇는다.
-        return _exact_outline_result(shape, path, dpi, margin_mm)
+        return _exact_outline_result(shape, path, dpi, margin_mm, own=m)
     else:
         cut = shape.buffer(d, join_style=1)
         note = "투명 배경 그림이라 그림 외곽을 따라 바깥으로 칼선을 만들었습니다."

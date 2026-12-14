@@ -61,7 +61,7 @@ def test_cut_is_outside_the_art_for_every_job(tmp_path, job):
         bx0, by0, bx1, by1 = cut.bounds
         if job == "BORDERLESS":
             # 2026-12-14: 무테는 흰 여백 없이 그림 윤곽 그대로
-            assert abs(x0 - bx0) < 0.2 * MM
+            assert abs(x0 - bx0) < 1.0 * MM  # 흩어진 조각 스티커는 키스컷 방식(0.7mm)
         else:
             # 유테/자동은 그림 상자에서 약 1.2mm 바깥
             assert abs((x0 - bx0) - 1.2 * MM) < 0.3 * MM  # 왼쪽(이웃 없음)은 1.2mm 바깥
