@@ -516,6 +516,7 @@ def _outer_polys(m):
 
 CLUSTER_LINK_MM = 3.0  # 작은 조각끼리 이만큼 안이면 같은 무리
 BRIDGE_MIN_MM = 3.0  # 무테(키스컷 방식): 오목한 곳·조각 사이를 둥글게 메우는 최소 반지름 -- 클수록 더 둥글다
+RECT_FILL = 0.93     # 무테: 그림이 감싸는 직사각형을 이만큼 이상 채우면 네모 칼선(모서리 직각)
 KISS_GAP_MM = 1.0    # 무테(키스컷 방식): 옆 스티커 칼선과 최소 간격
 KISS_MM = 0.7        # 무테(키스컷 방식): 그림에서 띄우는 거리 -- 볼록한 끝의 둥근 반지름도 이 값
 SMOOTH_MM = 0.8      # 무테: 한 조각 그림은 이보다 좁은 틈·톱니만 메운다
@@ -565,6 +566,20 @@ def _round_sharp(cut, dpi):
 def _exact_outline_result(shape, path, dpi, margin_mm, own=None):
     from .cutline_core import CutlineResult, OffsetSpec
 
+    # 2026-12-15 멍푸 "직사각 형태는 네모로 칼선 만들어야지 끝부분을 둥글게 하면 안돼": 네모난 카드형 스티커는
+    # 그림을 감싸는 가장 작은 (기울어진) 직사각형 그대로 -- 모서리를 둥글리지 않는다.
+    try:
+        rect = unary_union(list(getattr(shape, "geoms", [shape]))).minimum_rotated_rectangle
+        if rect.area > 0 and shape.area / rect.area >= RECT_FILL:
+            mp = MultiPolygon([Polygon(rect.exterior)])
+            h, w = alpha_mask(path).shape
+            return CutlineResult(
+                dpi=dpi, width_px=w, height_px=h, design=mp, offsets={"cut": mp},
+                offset_mm=OffsetSpec(safety_mm=0.0, cut_mm=0.0, bleed_mm=0.0),
+                adjustments=[EXACT_NOTE],
+            )
+    except Exception:  # noqa: BLE001
+        pass
     cut = _round_sharp(_bridge_pieces(shape, dpi), dpi)
     # 키스컷 방식으로 띄운 칼선이 옆 스티커 쪽으로 너무 다가가지 않게(칼선끼리 KISS_GAP_MM 이상)
     if own is not None and hasattr(shape, "geoms") and len(shape.geoms) > 1:
