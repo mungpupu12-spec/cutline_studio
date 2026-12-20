@@ -135,6 +135,33 @@ def _resource_dir():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _domusong_single_box(path, job):
+    """2026-12-20 멍푸: "선택한 도형에 이미지를 동그랗게 1개의 원으로 자르는게 원칙인데". 도무송에서 그림이 이미지
+    가장자리까지 꽉 찬 한 장(배경 없는 카드형)이면 안의 별·점을 따로 찾지 않고 이미지 전체를 도안 하나로 본다.
+    가장자리 띠의 색이 고르지 않거나(그림이 끝까지 그려짐) 투명하지 않으면 '꽉 찬 한 장'. 아니면 None."""
+    if job != "DOMUSONG":
+        return None
+    try:
+        import numpy as _np
+        from PIL import Image as _Img
+
+        with _Img.open(path) as im:
+            w, h = im.size
+            small = im.convert("RGBA").resize((max(1, w // 8), max(1, h // 8)))
+        a = _np.asarray(small)
+        b = max(1, min(a.shape[0], a.shape[1]) // 40)
+        edge = _np.concatenate([a[:b].reshape(-1, 4), a[-b:].reshape(-1, 4),
+                                a[:, :b].reshape(-1, 4), a[:, -b:].reshape(-1, 4)])
+        if (edge[:, 3] < 128).mean() > 0.2:
+            return None  # 투명 배경(스티커 여러 개) -- 예전처럼 자동 인식
+        rgb = edge[:, :3].astype(float)
+        if rgb.std(axis=0).mean() < 6.0:
+            return None  # 가장자리가 한 가지 색(흰 바탕 등) -- 예전처럼 자동 인식
+        return (0, 0, w, h)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _work_file_dir():
     """AI 파일을 변환한 임시 래스터, 미리보기 PNG 등 앱이 실행 중에 스스로
     만들어 쓰는 "작업용" 파일들을 저장할 폴더.
@@ -3992,7 +4019,7 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, P
                 # 파일인데도) 약 30초가 또 걸리는 원인. 캐시를 그대로 재사용
                 #하도록 바꾼다(같은 함수, 같은 인자라 결과는 완전히 동일 --
                 # 회귀 없음).
-                cell_boxes = self._get_cached_design_boxes(path) or []
+                cell_boxes = _domusong_single_box(path, self.job_type.get()) or self._get_cached_design_boxes(path) or []
             # 2026-09-26 피드백(실제 파일로 재현, "하단의 빈공간 선택하는거
             # 고치고"): 작가가 그려둔 실제 재단선 격자를 그대로 쓰는 경우
             # (self._real_grid_cells_px), 시트의 물리적 배치상 어쩔 수 없이
@@ -5646,7 +5673,10 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, P
         (도무송 등)는 비워 두고 예전처럼 하나씩 계산한다."""
         job = self.job_type.get()
         if job not in self._PURE_AUTO_JOBS:
-            self._prewarm_segmentation(path, [boxes[g[0]] for g in groups])
+            # 2026-12-20: 도무송은 실루엣(GrabCut)을 쓰지 않는다 -- 꽉 찬 한 장(그림 전체가 도안 하나)에서 그림 전체
+            # 실루엣을 미리 계산하느라 "도안을 자동으로 찾는 중..."에서 멈춘 것처럼 오래 걸렸다.
+            if job != "DOMUSONG":
+                self._prewarm_segmentation(path, [boxes[g[0]] for g in groups])
             return {}
         dpi, margin, precision = self.dpi.get(), self.style_margin_mm.get(), self.precision.get()
         tasks = self._auto_tasks(path, job, boxes, groups, dpi, margin, precision)
@@ -5726,7 +5756,7 @@ class CutLineApp(HelpGuideMixin, WhiteLayerMixin, GapTidyMixin, GapGuideMixin, P
                 # 재사용(위 _run_mixed_detect 주석 참고) -- 이 "자동으로 여러
                 # 개 인식 + 추가" 버튼도 같은 detect_design_bboxes_px를 매번
                 # 새로 돌리고 있었다.
-                cell_boxes = self._get_cached_design_boxes(path) or []
+                cell_boxes = _domusong_single_box(path, self.job_type.get()) or self._get_cached_design_boxes(path) or []
                 boxes = cell_boxes
                 try:
                     groups = group_identical_boxes_px(path, boxes)
