@@ -7,7 +7,7 @@ png,jpg는 이미지/칼선 레이어를 분리한 pdf로 생성 하기. 기존�
   - PNG/JPG -> PDF 한 장: 레이어(PDF 선택 콘텐츠) "화이트레이어"(화이트를 넣을 때만, 맨 아래) / "도안"(원본 이미지를
     실제 크기로) / "칼선"(벡터 선, 맨 위). 원본 이미지는 다시 압축하지 않고 그대로 넣는다.
   - AI -> AI 사본: 원래 레이어와 그림은 건드리지 않고 "칼선" 레이어 하나(화이트를 넣으면 "화이트레이어"도)를 더한다.
-칼선 색은 키스컷 좋은 예(실제 납품 파일)와 같이 마젠타 100%(C0 M100 Y0 K0) 0.5pt, 화이트는 C0 M0 Y0 K0 면.
+칼선 색은 키스컷 좋은 예(실제 납품 파일)와 같이 마젠타 100%(C0 M100 Y0 K0) 1pt(2026-12-21 멍푸 요청), 화이트는 C0 M0 Y0 K0 면.
 
 좌표: 칼선은 작업 이미지 픽셀 좌표(왼쪽 위 원점, 아래로 +y). PDF/AI 페이지 좌표(pt, 왼쪽 위 원점)로 바꿀 때
 이미지가 놓인 자리(x0, y0)와 1px당 pt를 쓴다 -- AI는 core.ai_import.ai_raster_placement가 준 값(같은 그림이
@@ -24,7 +24,7 @@ WHITE_LAYER = "화이트레이어"
 ART_LAYER = "도안"
 CUT_CMYK = (0.0, 1.0, 0.0, 0.0)     # 마젠타 100%
 WHITE_CMYK = (0.0, 0.0, 0.0, 0.0)
-CUT_WIDTH_PT = 0.5
+CUT_WIDTH_PT = 1.0
 
 
 def _polys(geom):
@@ -259,7 +259,7 @@ def cut_only_layout(result, ai_src: Optional[str], placement: Optional[dict], im
 
 def export_cut_only_pdf(out_path: str, w_pt: float, h_pt: float, cut_polys_pt: list,
                         white_polys_pt: Optional[list] = None) -> dict:
-    """원본과 같은 크기의 빈 PDF 한 장에 '칼선'(마젠타 0.5pt) 레이어(+맨 아래 '화이트레이어')만."""
+    """원본과 같은 크기의 빈 PDF 한 장에 '칼선'(마젠타 1pt) 레이어(+맨 아래 '화이트레이어')만."""
     import fitz
 
     doc = fitz.open()

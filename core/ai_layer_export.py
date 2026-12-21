@@ -39,7 +39,7 @@ def add_cutline_layer_to_ai(
     layer_name: str = "칼선레이어_자동생성",
     stroke_color: tuple = (0.0, 0.55, 1.0),  # distinct blue, so it's never
     # visually confused with the artist's own magenta hand-drawn 칼선레이어
-    stroke_width_pt: float = 0.75,
+    stroke_width_pt: float = 1.0,
 ) -> str:
     """
     Open `src_path` (a PDF-compatible .ai file, or a plain PDF), add one new
@@ -127,7 +127,7 @@ def add_point_space_layer_to_ai(
     page_index: int = 0,
     layer_name: str = "칼선레이어_자동생성",
     stroke_color: tuple = (0.0, 0.55, 1.0),
-    stroke_width_pt: float = 0.75,
+    stroke_width_pt: float = 1.0,
 ) -> str:
     """
     Sibling of `add_cutline_layer_to_ai` for the case where the caller has

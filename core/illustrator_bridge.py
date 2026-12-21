@@ -64,7 +64,7 @@ function drawCut(L, ab, polys) {
     var mag = cmyk(0, 100, 0, 0), n = 0;
     for (var i = 0; i < polys.length; i++) for (var j = 0; j < polys[i].length; j++) {
         var p = L.pathItems.add(); setRing(p, toDoc(ab, polys[i][j]));
-        p.filled = false; p.stroked = true; p.strokeColor = mag; p.strokeWidth = 0.5; n++;
+        p.filled = false; p.stroked = true; p.strokeColor = mag; p.strokeWidth = 1; n++;
     }
     return n;
 }

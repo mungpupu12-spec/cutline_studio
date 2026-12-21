@@ -85,7 +85,7 @@ PT_TO_MM = 25.4 / 72.0
 def export_svg(
     result: CutlineResult,
     out_path: str,
-    stroke_width_pt: float = 0.75,
+    stroke_width_pt: float = 1.0,
     include_artwork_fill: bool = False,
     margin_px: Optional[float] = None,
     dpi: Optional[float] = None,
@@ -104,7 +104,7 @@ def export_svg(
         칼선은 이미지가 놓인 자리/배율 그대로 -- 일러스트레이터에서 원본 AI 대지와 정확히
         겹친다(열기 또는 복사 후 "제자리에 붙이기").
       - 없으면(PNG/JPG): SVG 대지 = 이미지 크기(픽셀 / dpi).
-      - 선 두께는 pt 그대로(0.75pt).
+      - 선 두께는 pt 그대로(1pt -- 2026-12-21 멍푸: 모다에서 2pt로 바꾼 걸 보고 1pt로).
       - 칼선 안쪽 채우기 없음(선만). 예전엔 참고용으로 그림 모양을 15% 회색으로 채워 넣었는데,
         일러스트레이터에서 칼선 안에 회색 면이 생겨 "있으면 안 돼"(멍푸) -> 기본값 끔.
     margin_px를 주면 예전처럼 대지 사방에 여백을 더 둔다(그만큼 원점도 옮김).
