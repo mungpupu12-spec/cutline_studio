@@ -89,6 +89,8 @@ def _drop_vector_text(path, img, mask):
     return out
 
 
+_PHOTO: set = set()     # 바탕을 지워 만든(사진 스티커) 이미지
+PHOTO_MARGIN_MM = 0.2  # 사진 스티커 유테 칼선: 그림 외곽에서 띄우는 거리(자동, 2026-12-21 멍푸 "여백 자동으로 들어가야지")
 FLOOD_TOL = 4          # 바탕 지우기: 가장자리 바탕색에서 이만큼(0~255) 안의 색만 바탕
 FLOOD_MIN_BG = 0.25    # 지운 바탕이 이미지의 이만큼은 돼야 '흰 바탕 위 그림'으로 본다
 
@@ -130,6 +132,8 @@ def alpha_mask(path):
     disk = _disk_get(path, "mask", sig)
     if disk is not None:
         mask = disk[0] if disk[1].get("ok") else None
+        if disk[1].get("photo"):
+            _PHOTO.add(sig)
         with _lock:
             _cache.clear()
             _cache[sig] = mask
@@ -142,6 +146,8 @@ def alpha_mask(path):
             # 2026-12-21 멍푸 제보(흰 개 사진 스티커): 투명도가 없는 흰 바탕 이미지는 흰 그림과 흰 바탕을 색으로 못 나눠
             # 칼선이 그림 안에서 터졌다. 포토샵 자동 선택처럼 가장자리 바탕만 지워 투명 배경으로 보고 알파 방식으로 처리한다.
             mask = _flood_background_mask(img[:, :, :3])
+            if mask is not None:
+                _PHOTO.add(sig)
         elif img is not None and img.ndim == 3 and img.shape[2] == 4:
             a = img[:, :, 3]
             if a.dtype != np.uint8:
@@ -155,7 +161,8 @@ def alpha_mask(path):
                     pass
     except Exception:  # noqa: BLE001
         mask = None
-    _disk_put(path, "mask", sig, mask if mask is not None else np.zeros((1, 1), bool), ok=mask is not None)
+    _disk_put(path, "mask", sig, mask if mask is not None else np.zeros((1, 1), bool), ok=mask is not None,
+              photo=sig in _PHOTO)
     with _lock:
         _cache.clear()
         _cache[sig] = mask
@@ -659,6 +666,8 @@ def alpha_cutline(path, style_name, dpi, sel, margin_mm):
     if alpha_mask(path) is None:
         return None
     margin_mm = max(float(margin_mm), MIN_STYLE_MARGIN_MM)
+    if _sig(path) in _PHOTO:
+        margin_mm = PHOTO_MARGIN_MM  # 흰 바탕 사진 스티커: 그림 바깥 0.2mm(사이는 투명)
     m = _sticker_mask(path, sel, dpi, margin_mm)
     if m is None or not m.any():
         return None

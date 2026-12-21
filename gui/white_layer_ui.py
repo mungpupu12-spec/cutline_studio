@@ -458,7 +458,9 @@ class WhiteLayerMixin:
             # 스티커 20장에 칼선 13개가 나오고, (2) 무테는 그림 안쪽으로 잘랐다. 투명 배경이면 유테/무테/자동
             # 모두 스티커마다 그림 외곽 바깥으로 칼선 하나 -- 이웃과 가까운 쪽만 칼선끼리 2mm 떨어지게 덜 낸다
             # (core.alpha_cut, 자동 인식의 요소별 계산에서 처리). 그래서 여기서는 맡지 않고 넘긴다.
-            if kind in ("alpha", "ai_alpha") and job in ("LINE_ART", "BORDERLESS", "AUTO_STYLE"):
+            # 2026-12-21: 흰 바탕 사진 스티커(투명도 없음)도 core.alpha_cut이 바탕을 지워 처리한다 -- 여기서 맡으면
+            # 흰 털을 바탕으로 봐서 칼선이 터졌다. 그래서 그림 종류와 상관없이 알파 방식이 되면 넘긴다.
+            if job in ("LINE_ART", "BORDERLESS", "AUTO_STYLE"):
                 try:
                     from core.alpha_cut import alpha_mask as _alpha_mask
 
