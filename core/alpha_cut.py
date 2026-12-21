@@ -253,17 +253,33 @@ def _split_by_owner(path, mask, lab, n):
     return lab2, n2, owner_of
 
 
+CACHE_VER = "2026-12-21b"  # 계산 규칙을 바꾸면 올린다 -- 예전 규칙으로 저장된 결과를 다시 쓰지 않게
+
+
+def _cache_base(path):
+    """나눠 쓰는 계산 결과 파일 위치. 사용자 그림 폴더가 아니라 임시 폴더(그림 경로별로 따로).
+    2026-12-21: 예전엔 그림 옆에 저장해서, PNG를 바로 연 경우 사용자 폴더에 파일이 생기고 규칙을 고친 뒤에도
+    예전 결과(스티커 두 장이 한 칼선)를 그대로 다시 썼다."""
+    import hashlib
+    import tempfile
+
+    d = os.path.join(tempfile.gettempdir(), "CutLineStudio_cache")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, hashlib.sha1(os.path.abspath(path).encode("utf-8")).hexdigest()[:16])
+
+
 def _disk_get(path, name, sig):
     """작업 프로세스끼리 같은 계산 결과를 파일로 나눠 쓴다(메모리 매핑 -- 프로세스마다 큰 배열을 따로 만들지 않음).
     2026-12-14: 작업 프로세스 여러 개가 각자 대지 전체 배열을 만들다 메모리가 부족해 첫 시트 칼선이 빠졌다."""
     import json
 
     try:
-        with open(path + "." + name + ".json", "r", encoding="utf-8") as f:
+        base = _cache_base(path)
+        with open(base + "." + name + ".json", "r", encoding="utf-8") as f:
             meta = json.load(f)
-        if meta.get("sig") != [str(v) for v in sig]:
+        if meta.get("sig") != [str(v) for v in sig] or meta.get("ver") != CACHE_VER:
             return None
-        return np.load(path + "." + name + ".npy", mmap_mode="r"), meta
+        return np.load(base + "." + name + ".npy", mmap_mode="r"), meta
     except Exception:  # noqa: BLE001
         return None
 
@@ -272,11 +288,12 @@ def _disk_put(path, name, sig, arr, **extra):
     import json
 
     try:
-        tmp = path + "." + name + "." + str(os.getpid()) + ".npy"
+        base = _cache_base(path)
+        tmp = base + "." + name + "." + str(os.getpid()) + ".npy"
         np.save(tmp, arr)
-        os.replace(tmp, path + "." + name + ".npy")
-        with open(path + "." + name + ".json", "w", encoding="utf-8") as f:
-            json.dump(dict(sig=[str(v) for v in sig], **extra), f)
+        os.replace(tmp, base + "." + name + ".npy")
+        with open(base + "." + name + ".json", "w", encoding="utf-8") as f:
+            json.dump(dict(sig=[str(v) for v in sig], ver=CACHE_VER, **extra), f)
     except Exception:  # noqa: BLE001
         pass
 
