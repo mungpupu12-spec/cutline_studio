@@ -90,6 +90,7 @@ def _drop_vector_text(path, img, mask):
 
 
 _PHOTO: set = set()     # 바탕을 지워 만든(사진 스티커) 이미지
+PHOTO_DECO_RATIO = 0.25  # 사진 스티커: 옆 그림 넓이의 이 비율보다 작은 조각은 그 그림의 장식
 PHOTO_MARGIN_MM = 0.2  # 사진 스티커 유테 칼선: 그림 외곽에서 띄우는 거리(자동, 2026-12-21 멍푸 "여백 자동으로 들어가야지")
 FLOOD_TOL = 4          # 바탕 지우기: 가장자리 바탕색에서 이만큼(0~255) 안의 색만 바탕
 FLOOD_MIN_BG = 0.25    # 지운 바탕이 이미지의 이만큼은 돼야 '흰 바탕 위 그림'으로 본다
@@ -298,6 +299,15 @@ def _labels(path, merge_px):
         return res
     m8 = mask.astype(np.uint8)
     r = max(1, int(round(merge_px)))
+    photo = _sig(path) in _PHOTO
+    if photo:
+        # 2026-12-21 멍푸 "묶는 문제부터 해결": 흰 바탕 사진 스티커는 배경을 지우고 남은 덩어리 하나가 스티커 한 장이다.
+        # 흰 테두리 스티커끼리 1.3mm보다 가까워 두 장이 한 칼선으로 묶였다 -- 가까워도 묶지 않는다(작은 장식만 붙임).
+        r = 1
+        # 흰 테두리 안쪽 그림이 가는 선으로 테두리와 떨어져 있어도 같은 스티커(테두리 안을 채워서 묶는다)
+        cs, _ = cv2.findContours(m8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        m8 = np.zeros_like(m8)
+        cv2.drawContours(m8, cs, -1, 1, thickness=-1)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
     n, lab = cv2.connectedComponents(cv2.dilate(m8, k), connectivity=8)
     lab, n, owner_of = _split_by_owner(path, mask, lab, n)
@@ -323,7 +333,10 @@ def _labels(path, merge_px):
         if ids.size < 2:
             continue
         top = areas[ids].max()
-        bigs = [i for i in ids if not (areas[i] < SMALL_RATIO * top and areas[i] < small_abs)]
+        # 사진 스티커: 옆 큰 그림의 PHOTO_DECO_RATIO보다 작은 조각(ZZZ, 반짝 표시)은 크기와 상관없이 그 그림의 장식
+        _small_cap = float("inf") if photo else small_abs
+        _ratio = PHOTO_DECO_RATIO if photo else SMALL_RATIO
+        bigs = [i for i in ids if not (areas[i] < _ratio * top and areas[i] < _small_cap)]
         smalls = [i for i in ids if i not in bigs]
         if not smalls or not bigs:
             continue
@@ -373,7 +386,7 @@ def _labels(path, merge_px):
             clusters.setdefault(_root(i), []).append(i)
         taken = set()
         for root, members in clusters.items():
-            if len(members) < 3 or not any(areas[i] < item_abs for i in members):
+            if photo or len(members) < 3 or not any(areas[i] < item_abs for i in members):
                 continue
             if sum(int(areas[i]) for i in members) < item_abs:
                 continue
@@ -394,13 +407,13 @@ def _labels(path, merge_px):
             best = min(mine, key=lambda b: _dist(i, b))
             # 2026-12-14 크리스마스 시트: 세로로 줄지은 작은 눈송이 씰들이 옆 큰 스티커에 붙어 칼선이 하나로
             # 뭉쳤다. 큰 그림보다 *비슷한 크기의 다른 작은 그림*이 더 가까우면 장식이 아니라 작은 씰 여러 장이다.
-            if areas[i] >= item_abs:
+            if areas[i] >= item_abs and not photo:  # 사진 스티커의 작은 장식(ZZZ, 반짝 표시)은 늘 옆 스티커에 붙인다
                 d_big = _dist(i, best)
                 twins = [j for j in smalls if j != i and areas[j] >= item_abs and _same_owner(owner_of, i, j)
                          and 0.33 <= areas[j] / float(areas[i]) <= 3.0]
                 if twins and min(_dist(i, j) for j in twins) < d_big:
                     continue
-            if areas[i] < SMALL_RATIO * areas[best] and areas[i] < small_abs:
+            if areas[i] < _ratio * areas[best] and areas[i] < _small_cap:
                 remap[i] = best
     lab = remap[lab]
     _disk_put(path, "lab", sig, lab, n=int(n))
