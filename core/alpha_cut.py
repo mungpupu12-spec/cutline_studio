@@ -90,6 +90,7 @@ def _drop_vector_text(path, img, mask):
 
 
 _PHOTO: set = set()     # 바탕을 지워 만든(사진 스티커) 이미지
+PHOTO_NOTE = "사진 스티커: 그림 바깥 0.2mm를 따라 칼선을 만들었습니다(사이는 투명)."
 PHOTO_DECO_RATIO = 0.25  # 사진 스티커: 옆 그림 넓이의 이 비율보다 작은 조각은 그 그림의 장식
 PHOTO_MARGIN_MM = 0.2  # 사진 스티커 유테 칼선: 그림 외곽에서 띄우는 거리(자동, 2026-12-21 멍푸 "여백 자동으로 들어가야지")
 FLOOD_TOL = 4          # 바탕 지우기: 가장자리 바탕색에서 이만큼(0~255) 안의 색만 바탕
@@ -682,7 +683,8 @@ def _exact_outline_result(shape, path, dpi, margin_mm, own=None):
 def is_exact_outline(result):
     """투명 배경 무테(그림 윤곽 그대로) 칼선인지 -- 앱의 칼선 정리에서 깎거나 끊지 않게."""
     try:
-        return EXACT_NOTE in (result.adjustments or [])
+        adj = result.adjustments or []
+        return EXACT_NOTE in adj or PHOTO_NOTE in adj  # 사진 스티커 칼선도 앱 정리에서 깎지 않는다(효과음이 다시 잘림)
     except Exception:  # noqa: BLE001
         return False
 
@@ -708,6 +710,27 @@ def alpha_cutline(path, style_name, dpi, sel, margin_mm):
     if shape.is_empty:
         return None
     d = margin_mm / 25.4 * float(dpi)
+    if _sig(path) in _PHOTO and style_name != "BORDERLESS":
+        # 2026-12-21 멍푸 "유테로 하면 효과음이 칼선 밖으로 나와": 사진 스티커는 그림(효과음·ZZZ 포함) 바깥 0.2mm를
+        # 고르게 띄우고, 떨어진 조각 사이는 둥글게 이어 칼선 하나로 감싼다.
+        px = float(dpi) / 25.4
+        cut = shape.buffer(d, join_style=1)
+        for c_mm in (1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0):
+            c = c_mm * px
+            joined = cut.buffer(c, join_style=1).buffer(-c, join_style=1)
+            if not hasattr(joined, "geoms") or len(joined.geoms) == 1:
+                cut = joined
+                break
+        geoms = list(cut.geoms) if hasattr(cut, "geoms") else [cut]
+        polys = [Polygon(g.exterior).simplify(0.35, preserve_topology=True) for g in geoms if not g.is_empty and g.area > 4]
+        if polys:
+            mp = MultiPolygon(polys)
+            h, w = alpha_mask(path).shape
+            return CutlineResult(
+                dpi=dpi, width_px=w, height_px=h, design=mp, offsets={"cut": mp},
+                offset_mm=OffsetSpec(safety_mm=margin_mm, cut_mm=margin_mm, bleed_mm=margin_mm),
+                adjustments=[PHOTO_NOTE],
+            )
     clipped = False
     if style_name != "BORDERLESS":
         allowed, clipped = _neighbor_allowed(m, _others_mask(path, m, dpi, margin_mm), d, MIN_CUT_GAP_MM / 25.4 * float(dpi))
