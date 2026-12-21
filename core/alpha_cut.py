@@ -89,6 +89,36 @@ def _drop_vector_text(path, img, mask):
     return out
 
 
+FLOOD_TOL = 4          # 바탕 지우기: 가장자리 바탕색에서 이만큼(0~255) 안의 색만 바탕
+FLOOD_MIN_BG = 0.25    # 지운 바탕이 이미지의 이만큼은 돼야 '흰 바탕 위 그림'으로 본다
+
+
+def _flood_background_mask(bgr):
+    """가장자리가 고른 밝은 바탕(흰색·연회색)이면 네 모서리에서 바탕을 채워 지운 그림 영역, 아니면 None.
+    바탕과 이어진 곳만 지우므로 그림 안의 흰 털·흰 테두리는 그대로 남는다(흰 테두리 바깥 그림자에서 멈춤)."""
+    h, w = bgr.shape[:2]
+    b = max(1, min(h, w) // 100)
+    edge = np.concatenate([bgr[:b].reshape(-1, 3), bgr[-b:].reshape(-1, 3),
+                           bgr[:, :b].reshape(-1, 3), bgr[:, -b:].reshape(-1, 3)]).astype(np.float32)
+    if edge.mean() < 230 or edge.std(axis=0).mean() > 3.0:
+        return None  # 밝고 고른 바탕이 아님(사진 배경, 색 바탕 등) -- 예전 방식 그대로
+    m = np.zeros((h + 2, w + 2), np.uint8)
+    flags = 4 | cv2.FLOODFILL_FIXED_RANGE | cv2.FLOODFILL_MASK_ONLY | (255 << 8)
+    work = bgr.copy()
+    for seed in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        if m[seed[1] + 1, seed[0] + 1] == 0:
+            cv2.floodFill(work, m, seed, (0, 0, 0), (FLOOD_TOL,) * 3, (FLOOD_TOL,) * 3, flags)
+    bg = m[1:-1, 1:-1] > 0
+    if bg.mean() < FLOOD_MIN_BG:
+        return None
+    art = (~bg).astype(np.uint8)
+    # 바탕 속 점·먼지는 그림이 아니다(그림 안 구멍은 그대로 그림)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(art, connectivity=8)
+    keep = np.zeros(n, bool)
+    keep[1:] = st[1:, cv2.CC_STAT_AREA] >= max(30, int(h * w * 0.00005))
+    return keep[lab]
+
+
 def alpha_mask(path):
     """투명 배경 이미지면 그림 영역(bool 배열), 아니면 None."""
     sig = _sig(path)
@@ -108,7 +138,11 @@ def alpha_mask(path):
     try:
         data = np.fromfile(path, dtype=np.uint8)
         img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if data.size else None
-        if img is not None and img.ndim == 3 and img.shape[2] == 4:
+        if img is not None and img.ndim == 3 and (img.shape[2] == 3 or (img.shape[2] == 4 and img[:, :, 3].min() > 250)):
+            # 2026-12-21 멍푸 제보(흰 개 사진 스티커): 투명도가 없는 흰 바탕 이미지는 흰 그림과 흰 바탕을 색으로 못 나눠
+            # 칼선이 그림 안에서 터졌다. 포토샵 자동 선택처럼 가장자리 바탕만 지워 투명 배경으로 보고 알파 방식으로 처리한다.
+            mask = _flood_background_mask(img[:, :, :3])
+        elif img is not None and img.ndim == 3 and img.shape[2] == 4:
             a = img[:, :, 3]
             if a.dtype != np.uint8:
                 a = (a / 257).astype(np.uint8)

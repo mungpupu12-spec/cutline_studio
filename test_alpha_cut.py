@@ -72,8 +72,9 @@ def test_plain_rgb_image_is_not_touched(tmp_path):
     cv2.circle(img, (100, 100), 50, (0, 0, 255), -1)
     p = tmp_path / "rgb.png"
     p.write_bytes(cv2.imencode(".png", img)[1].tobytes())
-    assert alpha_mask(str(p)) is None
-    assert alpha_cutline(str(p), "LINE_ART", DPI, (40, 40, 160, 160), 1.2) is None
+    # 2026-12-21: 흰 바탕 이미지는 바탕을 지워 투명 배경처럼 처리한다(그림 = 빨간 원)
+    m = alpha_mask(str(p))
+    assert m is not None and m[100, 100] and not m[5, 5]
 
 
 def test_neighbor_cuts_stay_2mm_apart(tmp_path):
